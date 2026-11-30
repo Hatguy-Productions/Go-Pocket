@@ -1,6 +1,6 @@
 // Go Pocket service worker: keeps the app itself on the device so it opens
 // offline. (The large KataGo networks are stored separately by the app.)
-const APP_CACHE = "go-pocket-app-v1";
+const APP_CACHE = "go-pocket-app-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -25,6 +25,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   // Only this app's own files. Network downloads are handled by the app.
   if (url.origin !== self.location.origin) return;
+  // The big networks are stored by the app itself; don't keep a second copy here.
+  if (/\/models\/(human|strong)\.bin\.gz$/.test(url.pathname)) return;
 
   if (req.mode === "navigate") {
     // Page loads: try the network for updates, fall back to the saved copy offline.
