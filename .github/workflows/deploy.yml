@@ -23,6 +23,15 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund
+      - name: Download KataGo networks
+        run: |
+          mkdir -p public/models
+          curl -fL --retry 3 -o public/models/human.bin.gz \
+            https://github.com/lightvector/KataGo/releases/download/v1.15.0/b18c384nbt-humanv0.bin.gz
+          curl -fL --retry 3 -o public/models/strong.bin.gz \
+            https://media.katagotraining.org/uploaded/networks/models/kata1/kata1-b18c384nbt-s9996604416-d4316597426.bin.gz \
+            || echo "::warning::Couldn't download the full-strength network; the Full strength level won't be available."
+          ls -la public/models
       - run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
