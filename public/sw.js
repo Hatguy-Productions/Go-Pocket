@@ -34,17 +34,15 @@ self.addEventListener("fetch", (event) => {
   if (/\/models\/(human|strong)\.bin\.gz$/.test(url.pathname)) return;
 
   if (req.mode === "navigate") {
-    // Opening the app: use the network when it's there (to get updates quickly),
-    // otherwise the saved copy.
+    // Opening the app: always the saved copy, instantly. Waiting for the network
+    // first can take a long time with Wi-Fi off. Updates arrive separately: the
+    // browser checks sw.js in the background, and a new version installs its own
+    // complete set of files, then the page switches over (see main.ts).
     event.respondWith((async () => {
       const c = await caches.open(APP_CACHE);
-      try {
-        const fresh = await fetch(req);
-        if (fresh.ok) c.put("./", fresh.clone());
-        return fresh;
-      } catch {
-        return (await c.match("./")) || (await c.match(req)) || Response.error();
-      }
+      const saved = (await c.match("./")) || (await c.match(req, { ignoreSearch: true }));
+      if (saved) return saved;
+      try { return await fetch(req); } catch { return Response.error(); }
     })());
     return;
   }

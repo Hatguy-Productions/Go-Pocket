@@ -9,6 +9,11 @@ import {
 import type { BoardState, Move as KMove, Player } from "../katrain/types";
 import { Game, BLACK, WHITE, EMPTY } from "../shared/go";
 import { AiEngine, AiMove, EngineStatus, findLevel } from "../client/engine";
+import type { TurnAnalysis, Point } from "../shared/review";
+import { parseCoordName } from "../shared/go";
+
+/** Search size per position for game review: enough to judge moves, quick enough for a whole game. */
+const REVIEW_VISITS: Record<number, [strong: number, small: number]> = { 9: [120, 220], 13: [90, 160], 19: [64, 120] };
 
 export interface KataGoUrls {
   /** Small bundled network: runs the search for the human-style levels. */
@@ -145,6 +150,44 @@ export class KataGoEngine implements AiEngine {
     return { type: "play", x: best.x, y: best.y };
   }
 
+  async analyze(game: Game, humanProfile: string | null): Promise<TurnAnalysis> {
+    const n = game.size;
+    // The full-strength network judges positions much better; the small one is the fallback.
+    const strong = !!this.urls.strong;
+    const visits = (REVIEW_VISITS[n] || REVIEW_VISITS[19])[strong ? 0 : 1];
+    const useHuman = !!(humanProfile && this.urls.human);
+    const a = await this.client.analyze({
+      ...this.base(game),
+      modelUrl: (this.lastModel = strong ? this.urls.strong! : this.urls.small),
+      visits,
+      topK: 8,
+      analysisPvLen: 10,
+      ownershipMode: "root",
+      ...(useHuman ? { humanModelUrl: this.urls.human!, humanSlProfile: humanProfile! } : {}),
+    });
+    const r1 = (x: number) => Math.round(x * 10) / 10;
+    const candidates = a.moves
+      .slice()
+      .sort((p, q) => p.order - q.order)
+      .slice(0, 8)
+      .map((m) => ({
+        move: (m.x < 0 ? null : [m.x, m.y]) as Point,
+        scoreLead: r1(m.scoreLead),
+        winrate: Math.round(m.winRate * 1000) / 1000,
+        humanPrior: typeof m.humanPrior === "number" ? Math.round(m.humanPrior * 1000) / 1000 : null,
+        pv: (m.pv || []).slice(0, 10).map((v) => toPoint(v, n)),
+      }));
+    const own = a.ownership && a.ownership.length >= n * n
+      ? Array.from(a.ownership.slice(0, n * n), (v) => Math.round(v * 100) / 100) : null;
+    return {
+      turn: game.moves.length,
+      scoreLead: r1(a.rootScoreLead),
+      winrate: Math.round(a.rootWinRate * 1000) / 1000,
+      candidates,
+      ownership: own,
+    };
+  }
+
   async deadStones(game: Game): Promise<number[]> {
     const analysis = await this.client.analyze({
       ...this.base(game), modelUrl: this.lastModel || this.urls.small, visits: 64, topK: 1, ownershipMode: "root",
@@ -159,6 +202,11 @@ export class KataGoEngine implements AiEngine {
     }
     return dead;
   }
+}
+
+export function toPoint(v: string, size: number): Point {
+  if (!v || v.toLowerCase() === "pass") return null;
+  return parseCoordName(v, size);
 }
 
 export async function createKataGoEngine(urls: KataGoUrls): Promise<KataGoEngine> {

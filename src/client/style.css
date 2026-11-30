@@ -15,10 +15,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 body { user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 button, input, select { font: inherit; color: inherit; }
 
-.app { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; height: 100dvh;
-  padding: 6px max(6px, env(safe-area-inset-right)) 6px max(6px, env(safe-area-inset-left)); }
+.app { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; height: 100dvh;
+  padding: 3px max(3px, env(safe-area-inset-right)) 3px max(3px, env(safe-area-inset-left)); }
 .board-wrap { display: flex; align-items: center; justify-content: center; min-height: 0; }
-.board { height: calc(100dvh - 12px); max-width: 62vw; aspect-ratio: 1; }
+.board { height: calc(100dvh - 6px); max-width: 66vw; aspect-ratio: 1; }
 .board svg { width: 100%; height: 100%; display: block; touch-action: manipulation; }
 .panel { min-width: 0; min-height: 0; display: flex; }
 .screen { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: .55em; padding: .7em .8em;
@@ -62,11 +62,16 @@ button.danger { color: var(--danger); }
 .cycler button { min-height: 1.9em; padding: 0; border-radius: 7px; }
 .cycler:focus, .pad .cycler.focused { outline: 3px solid var(--focus); outline-offset: 1px; background: #2b2925; }
 
-.players { display: flex; flex-direction: column; gap: .25em; }
-.player { display: flex; align-items: center; gap: .55em; padding: .35em .55em; border-radius: 9px; border: 1px solid transparent; }
-.player.turn { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* In a game the panel is plain (no card) so the board stands out. */
+#game.screen { background: transparent; border-color: transparent; padding: .5em .4em .4em; gap: .5em; }
+.players { display: flex; gap: .35em; }
+.player { flex: 1; min-width: 0; display: flex; align-items: center; gap: .4em; padding: .3em .5em; border-radius: 99px;
+  border: 1px solid var(--line); font-size: .9em; opacity: .65; transition: opacity .2s, border-color .2s; }
+.player.turn { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .player .pname { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.player .caps { font-size: .8em; color: var(--muted); }
+.player .caps { font-size: .8em; color: var(--muted); white-space: nowrap; }
+.status-row { display: flex; align-items: baseline; gap: .6em; padding: 0 .2em; }
+.move-num { margin-left: auto; font-size: .8em; color: var(--muted); white-space: nowrap; }
 .stone { width: 1.05em; height: 1.05em; border-radius: 50%; display: inline-block; flex: none; }
 .stone.black { background: radial-gradient(circle at 35% 30%, #666, #000 70%); }
 .stone.white { background: radial-gradient(circle at 35% 30%, #fff, #cfcfcf 80%); }
@@ -75,6 +80,9 @@ button.danger { color: var(--danger); }
   border: 2px solid var(--accent); border-right-color: transparent; animation: spin .8s linear infinite; vertical-align: -1px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #controls { margin-top: auto; }
+/* With a controller the physical buttons do these, so hide the on-screen ones. */
+.pad #controls { display: none; }
+.pad-hints { margin-top: auto !important; }
 .pad-hints { margin: 0; font-size: .74em; color: var(--muted); display: flex; flex-wrap: wrap; gap: .2em .8em; }
 .pad-hints kbd { font: inherit; font-weight: 700; color: var(--ink); background: #2b2925; border: 1px solid var(--line); border-radius: 5px; padding: 0 .35em; }
 
@@ -90,8 +98,8 @@ button.danger { color: var(--danger); }
 .menu-box progress { width: 100%; height: .8em; accent-color: var(--accent); }
 .menu-box p { margin: 0; }
 
-.toast { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); margin: 0; padding: .55em .9em; border-radius: 9px;
-  background: var(--ink); color: var(--bg); font-size: .9em; z-index: 20; max-width: 90vw; }
+.toast { position: fixed; right: 10px; top: 10px; max-width: min(22em, 40vw); margin: 0; padding: .55em .9em; border-radius: 9px;
+  background: var(--ink); color: var(--bg); font-size: .9em; z-index: 20; }
 
 /* Settings */
 .set-section { display: flex; flex-direction: column; gap: .4em; padding-top: .4em; border-top: 1px solid var(--line); }
@@ -148,3 +156,40 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .b-cursor { fill: none; stroke: var(--focus); stroke-width: 0.09; pointer-events: none; }
 .b-cursor-bad { stroke: var(--danger); }
 .o-played { stroke: var(--danger); stroke-width: 0.07; pointer-events: none; opacity: .8; }
+
+/* Game review */
+#review.screen { background: transparent; border-color: transparent; padding: .4em .4em .3em; gap: .45em; }
+.ahead { display: flex; flex-direction: column; gap: .2em; }
+.ahead-bar { position: relative; height: .75em; border-radius: 99px; overflow: hidden; background: #ece9e1; }
+.ahead-black { position: absolute; inset: 0 auto 0 0; background: #0d0d0d; border-right: 1px solid #555; transition: width .25s ease; }
+.ahead-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: #d55; opacity: .7; }
+.ahead-label { font-size: .85em; font-weight: 700; }
+.rv-graph svg { width: 100%; height: 4.6em; display: block; border-radius: 8px; background: #1c1b18; border: 1px solid var(--line); }
+.g-zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.g-area-b { fill: #e8e4da; opacity: .18; } .g-area-w { fill: #777; opacity: .2; }
+.g-line { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.g-now { stroke: var(--accent); stroke-width: 2; }
+.g-dot-mistake { fill: #e3a23b; } .g-dot-blunder { fill: var(--danger); }
+.rv-progress { display: flex; align-items: center; gap: .5em; font-size: .78em; color: var(--muted); }
+.rv-progress progress { flex: 1; height: .5em; accent-color: var(--accent); }
+.rv-move { display: flex; flex-direction: column; gap: .25em; font-size: .86em; line-height: 1.35; min-height: 4.2em; }
+.rv-move p { margin: 0; }
+.rv-title { font-weight: 700; display: flex; align-items: center; gap: .45em; flex-wrap: wrap; }
+.pill { font-size: .78em; font-weight: 800; padding: .1em .55em; border-radius: 99px; color: #fff; }
+.pill.best { background: #2e7d5b; } .pill.good { background: #4f8a6e; }
+.pill.inaccuracy { background: #c9a227; color: #222; } .pill.mistake { background: #d98a1c; } .pill.blunder { background: #b8432f; }
+.mk { display: inline-flex; width: 1.25em; height: 1.25em; border-radius: 50%; align-items: center; justify-content: center; font-size: .75em; font-weight: 800; color: #fff; vertical-align: .05em; }
+.mk.a { background: #2c6fbb; } .mk.b { background: #2e8b57; }
+.rv-mistakes { display: flex; gap: .3em; flex-wrap: wrap; }
+.rv-mistakes button { font-size: .78em; padding: .25em .55em; min-height: 0; display: inline-flex; gap: .35em; align-items: center; }
+.rv-mistakes button.current { border-color: var(--accent); }
+.rv-mistakes .none { font-size: .8em; color: var(--muted); }
+#rv-touch { margin-top: auto; }
+#rv-touch button { padding: .45em .6em; }
+.pad #rv-touch { display: none; }
+#rv-hints { margin-top: auto; }
+/* Board overlays in review */
+.o-suggest { fill: none; stroke-width: 0.09; pointer-events: none; }
+.o-suggest-a { stroke: #2c6fbb; } .o-suggest-b { stroke: #2e8b57; }
+.o-label { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.o-pv-num { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: central; pointer-events: none; }

@@ -2,6 +2,7 @@
 // available; otherwise a small built-in AI so the app always works.
 import { Game, Color } from "../shared/go.js";
 import { simpleMove } from "./simpleai.js";
+import type { TurnAnalysis } from "../shared/review.js";
 
 export type AiMove = { type: "play"; x: number; y: number } | { type: "pass" } | { type: "resign" };
 
@@ -48,6 +49,11 @@ export interface AiEngine {
   deadStones(game: Game): Promise<number[]>;
   /** Whether this level can be played right now (Full strength needs the big network). */
   levelAvailable(levelId: string): boolean;
+  /**
+   * Analyze one position for game review. `humanProfile` (e.g. "rank_15k") adds how
+   * likely a player of that rank is to find each move, when the human network is available.
+   */
+  analyze(game: Game, humanProfile: string | null): Promise<TurnAnalysis>;
 }
 
 /** Fallback AI: weak, instant, needs no downloads. */
@@ -61,4 +67,5 @@ export class SimpleEngine implements AiEngine {
     return simpleMove(game, game.toMove as Color, i / (AI_LEVELS.length - 1));
   }
   async deadStones(): Promise<number[]> { return []; }
+  async analyze(): Promise<TurnAnalysis> { throw new Error("Game review needs KataGo."); }
 }

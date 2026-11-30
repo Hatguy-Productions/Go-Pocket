@@ -45,8 +45,10 @@
           <div class="player" id="p-black"><span class="stone black"></span><span class="pname"></span><span class="caps"></span></div>
           <div class="player" id="p-white"><span class="stone white"></span><span class="pname"></span><span class="caps"></span></div>
         </div>
-        <p id="status" class="status" role="status" aria-live="polite"></p>
-        <p id="last-move" class="note"></p>
+        <div class="status-row">
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+          <span id="move-num" class="move-num"></span>
+        </div>
 
         <div id="scoring" class="scoring" hidden>
           <table id="score-table" class="score-table"></table>
@@ -57,8 +59,9 @@
         </div>
 
         <div id="over" class="over" hidden>
+          <button id="review-btn" class="primary wide" data-nav>Review game</button>
           <div class="row">
-            <button id="rematch" class="primary grow" data-nav>Play again</button>
+            <button id="rematch" class="grow" data-nav>Play again</button>
             <button id="to-home" class="grow" data-nav>New game</button>
           </div>
         </div>
@@ -69,6 +72,26 @@
           <button id="menu-btn" class="grow" data-nav>Menu</button>
         </div>
         <p id="pad-hints" class="pad-hints"></p>
+      </div>
+
+      <!-- Game review -->
+      <div id="review" class="screen" hidden>
+        <div class="ahead" title="Who's ahead, according to KataGo">
+          <div class="ahead-bar"><div id="ahead-black" class="ahead-black"></div><div class="ahead-mid"></div></div>
+          <span id="ahead-label" class="ahead-label"></span>
+        </div>
+        <div id="rv-graph" class="rv-graph"></div>
+        <div id="rv-progress" class="rv-progress"><progress id="rv-bar" max="1" value="0"></progress><span id="rv-progress-text"></span></div>
+        <div id="rv-move" class="rv-move"></div>
+        <div id="rv-mistakes" class="rv-mistakes"></div>
+        <div id="rv-touch" class="row">
+          <button id="rv-prev" data-nav aria-label="Previous move">&#x25C0;</button>
+          <button id="rv-pv" class="grow" data-nav>Idea</button>
+          <button id="rv-terr" class="grow" data-nav>Territory</button>
+          <button id="rv-next" data-nav aria-label="Next move">&#x25B6;</button>
+          <button id="rv-close" data-nav>Done</button>
+        </div>
+        <p id="rv-hints" class="pad-hints"></p>
       </div>
 
       <!-- Settings -->
@@ -94,6 +117,7 @@
         <section class="set-section">
           <span class="label">Board</span>
           <div class="swatches" id="board-styles"></div>
+          <button id="coords-toggle" class="toggle" data-nav></button>
         </section>
         <section class="set-section">
           <span class="label">Stones</span>

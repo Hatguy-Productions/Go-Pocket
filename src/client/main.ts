@@ -11,6 +11,7 @@ import { BOARD_STYLES, STONE_STYLES, getStyle, setStyle, applyStyle, stoneDefs, 
 import { AiEngine, SimpleEngine, AI_LEVELS, DEFAULT_LEVEL, findLevel } from "./engine.js";
 import { NETWORKS, NetworkId, isDownloaded, downloadNetwork, deleteNetwork, networkUrl, storageEstimate } from "./networks.js";
 import { startInput, PadButton, getSwapAB, setSwapAB, padBackJustPressed } from "./gamepad.js";
+import { TurnAnalysis, MoveReview, Candidate, Point, VERDICT_LABEL, reviewMove } from "../shared/review.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -40,7 +41,7 @@ interface Prefs { level: string; size: number; color: "black" | "white" | "rando
 let session: Session | null = store.get<Session>("pocket.game");
 let game = new Game({ size: (session?.settings.size ?? 19) as 9 | 13 | 19 });
 let prefs: Prefs = { level: DEFAULT_LEVEL, size: 19, color: "black", handicap: 0, rules: "chinese", komi: null, ...(store.get<Prefs>("pocket.prefs") || {}) };
-type View = "home" | "game" | "settings";
+type View = "home" | "game" | "settings" | "review";
 let view: View = "home";
 let settingsReturn: View = "home";
 let engine: AiEngine = new SimpleEngine("Starting…");
@@ -49,6 +50,7 @@ let thinking = false;
 let aiRequest = 0;
 let cursor: [number, number] = [9, 9];
 let usingPad = false;
+let showCoords = store.get<boolean>("pocket.coords") ?? false;
 let hover: [number, number] | null = null;
 
 const saveSession = () => (session ? store.set("pocket.game", session) : store.del("pocket.game"));
@@ -87,7 +89,7 @@ function confirmBox(text: string): Promise<boolean> {
 let overlayStack: string[] = [];
 function show(v: View) {
   view = v;
-  for (const id of ["home", "game", "settings"]) $(id).hidden = id !== v;
+  for (const id of ["home", "game", "settings", "review"]) $(id).hidden = id !== v;
   render();
   if (usingPad) focusFirst($(v));
 }
@@ -113,18 +115,21 @@ function starPoints(n: number): [number, number][] {
 }
 
 function renderBoard() {
-  const g = game;
+  const g = view === "review" && review ? review.view : game;
   const n = g.size;
-  const root = svg("svg", { viewBox: `-1 -1 ${n + 1} ${n + 1}`, role: "img" });
+  // Without coordinates the margin shrinks to just past the edge stones, so the
+  // grid and stones get bigger.
+  const m = showCoords ? 1 : 0.58;
+  const root = svg("svg", { viewBox: `${-m} ${-m} ${n - 1 + 2 * m} ${n - 1 + 2 * m}`, role: "img" });
   stoneDefs(svg("defs", {}, root));
-  svg("rect", { x: -1, y: -1, width: n + 1, height: n + 1, rx: 0.25, class: "b-wood" }, root);
+  svg("rect", { x: -m, y: -m, width: n - 1 + 2 * m, height: n - 1 + 2 * m, rx: 0.25, class: "b-wood" }, root);
   for (let i = 0; i < n; i++) {
     svg("line", { x1: 0, y1: i, x2: n - 1, y2: i, class: "b-line" }, root);
     svg("line", { x1: i, y1: 0, x2: i, y2: n - 1, class: "b-line" }, root);
   }
   for (const [x, y] of starPoints(n)) svg("circle", { cx: x, cy: y, r: n === 19 ? 0.1 : 0.09, class: "b-star" }, root);
   const letters = "ABCDEFGHJKLMNOPQRST";
-  for (let i = 0; i < n; i++) {
+  if (showCoords) for (let i = 0; i < n; i++) {
     for (const y of [-0.62, n - 0.38]) svg("text", { x: i, y, class: "b-coord" }, root).textContent = letters[i];
     for (const x of [-0.62, n - 0.38]) svg("text", { x, y: i, class: "b-coord" }, root).textContent = String(n - i);
   }
@@ -152,8 +157,9 @@ function renderBoard() {
       svg("rect", { x: x - 0.14, y: y - 0.14, width: 0.28, height: 0.28, class: owner === BLACK ? "b-terr-black" : "b-terr-white" }, root);
     }
   }
+  if (view === "review" && review) drawReviewOverlay(root, g);
   const last = g.moves[g.moves.length - 1];
-  if (last && last.type === "play" && g.at(last.x, last.y) !== EMPTY) {
+  if (last && last.type === "play" && g.at(last.x, last.y) !== EMPTY && !(view === "review" && review?.showPv)) {
     svg("circle", { cx: last.x, cy: last.y, r: 0.22, class: "b-last", stroke: g.at(last.x, last.y) === BLACK ? "#fff" : "#000" }, root);
   }
   // Ghost stone (mouse hover or controller cursor) and the controller cursor box.
@@ -367,6 +373,7 @@ function continueGame() {
 // ---------- Rendering the panel ----------
 function render() {
   renderBoard();
+  if (view === "review") return renderReview();
   if (view === "home") renderHome();
   else if (view === "game") renderGame();
   else if (view === "settings") renderSettings();
@@ -451,20 +458,23 @@ function renderBadge() {
 function renderGame() {
   const s = session;
   if (!s) return;
-  const levelLabel = findLevel(s.level).label.replace(/ · /, " ");
+  const lv = findLevel(s.level);
+  const levelShort = lv.profile ? lv.id.replace("k", " kyu").replace("d", " dan") : "Full";
   for (const c of [BLACK, WHITE] as Color[]) {
     const el = $(c === BLACK ? "p-black" : "p-white");
-    el.querySelector(".pname")!.textContent = c === s.aiColor ? `Computer (${levelLabel})` : "You";
-    el.querySelector(".caps")!.textContent = `${game.captures[c]} cap.`;
+    el.querySelector(".pname")!.textContent = c === s.aiColor ? `CPU ${levelShort}` : "You";
+    el.title = c === s.aiColor ? `Computer: ${lv.label}` : "You";
+    const caps = game.captures[c];
+    el.querySelector(".caps")!.textContent = caps ? `+${caps}` : "";
     el.classList.toggle("turn", s.phase === "playing" && game.toMove === c);
   }
   const st = $("status");
   st.classList.toggle("thinking", thinking);
   st.textContent = statusText();
   const last = game.moves[game.moves.length - 1];
-  $("last-move").textContent = last
-    ? `Move ${game.moves.length}: ${colorName(last.color)} ${last.type === "pass" ? "passed" : coordName(last.x, last.y, game.size)}`
-    : `${game.size}×${game.size} · ${s.settings.rules === "chinese" ? "Chinese" : "Japanese"} rules · komi ${s.settings.komi}`;
+  const mv = $("move-num");
+  mv.textContent = game.moves.length ? `Move ${game.moves.length}` : `${s.settings.rules === "chinese" ? "Chinese" : "Japanese"} · komi ${s.settings.komi}`;
+  mv.title = last ? `${colorName(last.color)} ${last.type === "pass" ? "passed" : coordName(last.x, last.y, game.size)}` : "";
 
   $("scoring").hidden = s.phase !== "scoring";
   if (s.phase === "scoring") renderScoreTable(game.score(new Set(s.dead)));
@@ -544,6 +554,9 @@ function renderSettings() {
   $("engine-status").textContent = st.message;
   void renderNetworks();
   // Controller
+  const co = $("coords-toggle");
+  co.textContent = "Show coordinates (A–T, 1–19)";
+  co.classList.toggle("on", showCoords);
   const swap = $("swap-ab");
   swap.textContent = "Swap A and B buttons";
   swap.classList.toggle("on", getSwapAB());
@@ -728,6 +741,288 @@ async function refreshEngineNetworks() {
   render();
 }
 
+// ---------- Game review ----------
+interface ReviewState {
+  key: string;
+  settings: GameSettings;
+  moves: Move[];
+  focus: Color;
+  humanProfile: string | null;
+  rankLabel: string;
+  turns: (TurnAnalysis | null)[];
+  k: number;
+  view: Game;
+  showPv: boolean;
+  showTerr: boolean;
+  running: boolean;
+  run: number;
+}
+let review: ReviewState | null = null;
+
+const reviewKey = (s: Session) => JSON.stringify([s.settings, s.moves]);
+const pointName = (p: Point, n: number) => (p ? coordName(p[0], p[1], n) : "pass");
+const pctStr = (x: number) => (x >= 0.995 ? ">99%" : x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
+
+function openReview() {
+  const s = session;
+  if (!s || !s.moves.length) return;
+  if (engine.kind !== "katago") return toast("Game review needs KataGo, which isn't running. See Settings.", 5000);
+  const key = reviewKey(s);
+  const level = findLevel(s.level);
+  // Explain moves in terms of the rank you chose to play against (near your own level).
+  const profile = level.profile ?? "rank_5k";
+  if (!review || review.key !== key) {
+    const saved = store.get<{ key: string; turns: (TurnAnalysis | null)[] }>("pocket.review");
+    review = {
+      key, settings: s.settings, moves: s.moves.slice(), focus: other(s.aiColor) as Color,
+      humanProfile: profile, rankLabel: profile.replace("rank_", "").replace("k", " kyu").replace("d", " dan"),
+      turns: saved && saved.key === key ? saved.turns : new Array(s.moves.length + 1).fill(null),
+      k: 0, view: new Game(s.settings), showPv: false, showTerr: false, running: false, run: 0,
+    };
+    review.k = firstMistake() ?? s.moves.length;
+  }
+  show("review");
+  void runReview();
+}
+
+function firstMistake(): number | null {
+  const worst = worstMoves(1)[0];
+  return worst ? worst.k : null;
+}
+
+async function runReview() {
+  const r = review;
+  if (!r || r.running) return;
+  const todo = r.turns.map((t, i) => (t ? -1 : i)).filter((i) => i >= 0);
+  if (!todo.length) return;
+  r.running = true;
+  const run = ++r.run;
+  renderReview();
+  try {
+    for (const i of todo) {
+      if (review !== r || r.run !== run) return;
+      r.turns[i] = await engine.analyze(new Game(r.settings, r.moves.slice(0, i)), r.humanProfile);
+      if (view === "review") renderReview();
+    }
+    store.set("pocket.review", { key: r.key, turns: r.turns });
+    if (view === "review") {
+      toast("Review finished.");
+      // Jump to the biggest mistake once everything is in.
+      const m = firstMistake();
+      if (m !== null && r.k === r.moves.length) { r.k = m; renderReview(); }
+    }
+  } catch (e) {
+    toast(`Review stopped: ${(e as Error).message}`, 6000);
+  } finally {
+    if (r.run === run) r.running = false;
+    if (view === "review") renderReview();
+  }
+}
+
+function closeReview() {
+  if (review) { review.run++; review.running = false; }
+  show("game");
+}
+
+function moveReviewAt(k: number): MoveReview | null {
+  const r = review!;
+  return r.turns[k - 1] && r.turns[k] ? reviewMove(r.moves, r.turns as TurnAnalysis[], k) : null;
+}
+
+function worstMoves(n: number): MoveReview[] {
+  const r = review;
+  if (!r) return [];
+  const out: MoveReview[] = [];
+  for (let k = 1; k <= r.moves.length; k++) {
+    const m = moveReviewAt(k);
+    if (m && m.color === r.focus && m.loss >= 2 && m.verdict !== "best") out.push(m);
+  }
+  return out.sort((a, b) => b.loss - a.loss).slice(0, n);
+}
+
+function gotoMove(k: number) {
+  const r = review;
+  if (!r) return;
+  r.k = Math.max(0, Math.min(r.moves.length, k));
+  r.showPv = false;
+  renderReview();
+}
+
+/** Jump to the previous/next of your mistakes (by move order). */
+function jumpMistake(dir: 1 | -1) {
+  const r = review!;
+  const ks = worstMoves(50).map((m) => m.k).sort((a, b) => a - b);
+  const next = dir > 0 ? ks.find((k) => k > r.k) : [...ks].reverse().find((k) => k < r.k);
+  if (next !== undefined) gotoMove(next);
+  else toast(dir > 0 ? "No more mistakes after this move." : "No mistakes before this move.");
+}
+
+function drawReviewOverlay(root: Element, bg: Game) {
+  const r = review!;
+  const n = bg.size;
+  const turnIdx = r.showPv ? Math.max(0, r.k - 1) : r.k;
+  if (r.showTerr) {
+    const own = r.turns[turnIdx]?.ownership;
+    if (own) for (let p = 0; p < n * n; p++) {
+      const v = own[p];
+      const stone = bg.board[p];
+      if (Math.abs(v) < 0.2) continue;
+      if (stone !== EMPTY && Math.sign(v) === (stone === BLACK ? 1 : -1)) continue;
+      const [x, y] = bg.xy(p);
+      const sz = 0.14 + 0.22 * Math.min(1, Math.abs(v));
+      svg("rect", { x: x - sz / 2, y: y - sz / 2, width: sz, height: sz, class: v > 0 ? "b-terr-black" : "b-terr-white", opacity: 0.8 }, root);
+    }
+  }
+  const mr = r.k > 0 ? moveReviewAt(r.k) : null;
+  if (r.showPv) {
+    const best = r.k > 0 ? mr?.best : r.turns[0]?.candidates[0];
+    if (!best) return;
+    let color: Color = r.k > 0 ? r.moves[r.k - 1].color : bg.toMove;
+    best.pv.forEach((pt, i) => {
+      if (pt && bg.at(pt[0], pt[1]) === EMPTY) {
+        svg("circle", { cx: pt[0], cy: pt[1], r: 0.45, fill: color === BLACK ? "#111" : "#f5f5f5", stroke: "#666", "stroke-width": 0.02, opacity: 0.85 }, root);
+        svg("text", { x: pt[0], y: pt[1], class: "o-pv-num", fill: color === BLACK ? "#fff" : "#111" }, root).textContent = String(i + 1);
+      }
+      color = other(color);
+    });
+    return;
+  }
+  if (!mr || mr.verdict === "best") return;
+  for (const [c, label, cls] of [[mr.best, "A", "a"], [mr.easier, "B", "b"]] as [Candidate | null, string, string][]) {
+    if (!c || !c.move || bg.at(c.move[0], c.move[1]) !== EMPTY) continue;
+    const [x, y] = c.move;
+    svg("circle", { cx: x, cy: y, r: 0.36, class: `o-suggest o-suggest-${cls}` }, root);
+    svg("text", { x, y, class: "o-label", fill: cls === "a" ? "#5b9be0" : "#3fb37a" }, root).textContent = label;
+  }
+}
+
+function renderReview() {
+  const r = review;
+  if (!r || view !== "review") return;
+  r.view = new Game(r.settings, r.moves.slice(0, r.showPv ? Math.max(0, r.k - 1) : r.k));
+  renderBoard();
+  const n = r.settings.size;
+  const done = r.turns.filter(Boolean).length;
+  const total = r.turns.length;
+  $("rv-progress").hidden = done === total;
+  $<HTMLProgressElement>("rv-bar").value = done / total;
+  $("rv-progress-text").textContent = `Analyzing ${done}/${total}`;
+
+  // Who's ahead after this move.
+  const cur = r.turns[r.showPv ? Math.max(0, r.k - 1) : r.k];
+  $("ahead-black").style.width = cur ? `${Math.round(cur.winrate * 1000) / 10}%` : "50%";
+  if (!cur) $("ahead-label").textContent = "Analyzing this move…";
+  else {
+    const lead = cur.scoreLead;
+    const yourLead = r.focus === BLACK ? lead : -lead;
+    const yourWin = r.focus === BLACK ? cur.winrate : 1 - cur.winrate;
+    $("ahead-label").textContent = Math.abs(lead) < 1 ? `About even · you win ${pctStr(yourWin)}`
+      : yourLead > 0 ? `You're ahead by ${Math.abs(lead)} · win ${pctStr(yourWin)}` : `CPU ahead by ${Math.abs(lead)} · you win ${pctStr(yourWin)}`;
+  }
+  renderReviewGraph(r);
+
+  // This move
+  const box = $("rv-move");
+  box.replaceChildren();
+  const para = (html: string) => { const p = document.createElement("p"); p.innerHTML = html; box.appendChild(p); };
+  if (r.k === 0) {
+    para(`<span class="rv-title">Start · ${r.moves.length} moves</span>`);
+    para(usingPad ? "◀ ▶ step through moves. L1/R1 jump between your mistakes." : "Step through with the arrows, or tap the graph.");
+  } else {
+    const m = r.moves[r.k - 1];
+    const who = m.color === r.focus ? "You" : "CPU";
+    const where = m.type === "pass" ? "pass" : coordName(m.x, m.y, n);
+    const mr = moveReviewAt(r.k);
+    if (!mr) para(`<span class="rv-title">Move ${r.k} · ${who} ${where}</span><span class="note">Analyzing…</span>`);
+    else {
+      para(`<span class="rv-title">Move ${r.k} · ${who} ${where} <span class="pill ${mr.verdict}">${VERDICT_LABEL[mr.verdict]}</span></span>`);
+      const lines: string[] = [];
+      if (mr.verdict === "best") lines.push("KataGo's top choice.");
+      else if (mr.verdict === "good") lines.push(mr.loss > 0 ? `Lost at most ${mr.loss} points.` : "No points lost.");
+      else lines.push(`Lost about <b>${mr.loss} points</b>.`);
+      if (mr.best && mr.verdict !== "best") {
+        const bn = pointName(mr.best.move, n);
+        lines.push(`Better: <span class="mk a">A</span> <b>${bn}</b>${mr.best.humanPrior !== null && m.color === r.focus ? ` (found by ${pctStr(mr.best.humanPrior)} of ${r.rankLabel} players)` : ""}.`);
+      }
+      if (mr.easier && m.color === r.focus) lines.push(`<span class="mk b">B</span> <b>${pointName(mr.easier.move, n)}</b> is nearly as good and easier to spot.`);
+      para(lines.join(" "));
+    }
+  }
+
+  // Your biggest mistakes (only once analyzed)
+  const ml = $("rv-mistakes");
+  ml.replaceChildren();
+  const worst = worstMoves(3);
+  if (!worst.length) {
+    const s = document.createElement("span");
+    s.className = "none";
+    s.textContent = done === total ? "No big mistakes. Nice game!" : "";
+    ml.appendChild(s);
+  }
+  for (const m of worst.sort((a, b) => a.k - b.k)) {
+    const b = document.createElement("button");
+    b.dataset.nav = "";
+    if (m.k === r.k) b.classList.add("current");
+    b.innerHTML = `<span class="pill ${m.verdict}">−${m.loss}</span> Move ${m.k}`;
+    b.onclick = () => gotoMove(m.k);
+    ml.appendChild(b);
+  }
+
+  $("rv-pv").textContent = r.showPv ? "Hide idea" : "Idea";
+  $("rv-terr").textContent = r.showTerr ? "Hide territory" : "Territory";
+  $<HTMLButtonElement>("rv-prev").disabled = r.k === 0;
+  $<HTMLButtonElement>("rv-next").disabled = r.k === r.moves.length;
+  const hints = $("rv-hints");
+  hints.hidden = !usingPad;
+  if (usingPad) {
+    const ab = getSwapAB() ? ["B", "A"] : ["A", "B"];
+    hints.innerHTML = `<span><kbd>◀ ▶</kbd> moves</span><span><kbd>L1</kbd><kbd>R1</kbd> mistakes</span><span><kbd>${ab[0]}</kbd> idea</span><span><kbd>Y</kbd> territory</span><span><kbd>${ab[1]}</kbd> done</span>`;
+  }
+}
+
+function renderReviewGraph(r: ReviewState) {
+  const W = 300, H = 70, padX = 4, padY = 6;
+  const N = Math.max(1, r.turns.length - 1);
+  const known = r.turns.map((t, i) => [i, t] as const).filter(([, t]) => t) as [number, TurnAnalysis][];
+  const maxAbs = Math.max(10, Math.min(60, Math.ceil(Math.max(0, ...known.map(([, t]) => Math.abs(t.scoreLead))) / 5) * 5));
+  const X = (i: number) => padX + (i / N) * (W - 2 * padX);
+  // Your lead goes up, regardless of colour.
+  const sign = r.focus === BLACK ? 1 : -1;
+  const Y = (v: number) => H / 2 - (Math.max(-maxAbs, Math.min(maxAbs, v * sign)) / maxAbs) * (H / 2 - padY);
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none" });
+  if (known.length > 1) {
+    const pts = known.map(([i, t]) => `${X(i).toFixed(1)},${Y(t.scoreLead).toFixed(1)}`);
+    const defs = svg("defs", {}, root);
+    const top = svg("clipPath", { id: "rg-top" }, defs);
+    svg("rect", { x: 0, y: 0, width: W, height: H / 2 }, top);
+    const bot = svg("clipPath", { id: "rg-bot" }, defs);
+    svg("rect", { x: 0, y: H / 2, width: W, height: H / 2 }, bot);
+    const poly = `${X(known[0][0])},${H / 2} ${pts.join(" ")} ${X(known[known.length - 1][0])},${H / 2}`;
+    svg("polygon", { points: poly, class: "g-area-b", "clip-path": "url(#rg-top)" }, root);
+    svg("polygon", { points: poly, class: "g-area-w", "clip-path": "url(#rg-bot)" }, root);
+    svg("polyline", { points: pts.join(" "), class: "g-line" }, root);
+  }
+  svg("line", { x1: 0, y1: H / 2, x2: W, y2: H / 2, class: "g-zero" }, root);
+  for (const m of worstMoves(50)) {
+    if (m.verdict !== "mistake" && m.verdict !== "blunder") continue;
+    svg("circle", { cx: X(m.k), cy: Y(r.turns[m.k]!.scoreLead), r: 3, class: m.verdict === "blunder" ? "g-dot-blunder" : "g-dot-mistake" }, root);
+  }
+  svg("line", { x1: X(r.k), y1: 0, x2: X(r.k), y2: H, class: "g-now" }, root);
+  root.addEventListener("click", (e) => {
+    const box = (root as SVGSVGElement).getBoundingClientRect();
+    const fx = (((e as MouseEvent).clientX - box.left) / box.width) * W;
+    gotoMove(Math.round(((fx - padX) / (W - 2 * padX)) * N));
+  });
+  $("rv-graph").replaceChildren(root);
+}
+
+$("review-btn").onclick = openReview;
+$("rv-prev").onclick = () => review && gotoMove(review.k - 1);
+$("rv-next").onclick = () => review && gotoMove(review.k + 1);
+$("rv-pv").onclick = () => { if (review) { review.showPv = !review.showPv; renderReview(); } };
+$("rv-terr").onclick = () => { if (review) { review.showTerr = !review.showTerr; renderReview(); } };
+$("rv-close").onclick = closeReview;
+
 // ---------- Controller / keyboard navigation ----------
 function setPadMode(on: boolean) {
   if (usingPad === on) return;
@@ -779,7 +1074,7 @@ function onPad(b: PadButton, repeat: boolean) {
   if (!usingPad) {
     setPadMode(true);
     // Coming from touch: give menus a focused item so the first press does something visible.
-    if ((topOverlay() || view !== "game") && !navItems(activeRoot()).includes(document.activeElement as HTMLElement)) {
+    if ((topOverlay() || (view !== "game" && view !== "review")) && !navItems(activeRoot()).includes(document.activeElement as HTMLElement)) {
       focusFirst(activeRoot());
       if (b === "up" || b === "down" || b === "left" || b === "right") return;
     }
@@ -787,6 +1082,20 @@ function onPad(b: PadButton, repeat: boolean) {
   unlockAudio();
   const overlay = topOverlay();
   const el = document.activeElement as HTMLElement | null;
+
+  // Review: step through moves, jump between mistakes.
+  if (!overlay && view === "review" && review) {
+    if (b === "left") return gotoMove(review.k - 1);
+    if (b === "right") return gotoMove(review.k + 1);
+    if (b === "up") return gotoMove(review.k - 10);
+    if (b === "down") return gotoMove(review.k + 10);
+    if (b === "l1" || b === "l2") return jumpMistake(-1);
+    if (b === "r1" || b === "r2") return jumpMistake(1);
+    if (b === "a") return $("rv-pv").click();
+    if (b === "y") return $("rv-terr").click();
+    if (b === "b" || b === "start") return closeReview();
+    return;
+  }
 
   // In a game with no menu open, the D-pad moves the board cursor.
   if (!overlay && view === "game" && session && (session.phase === "playing" || session.phase === "scoring")) {
@@ -840,6 +1149,7 @@ function goBack() {
   if (o === "confirm") return $("confirm-no").click();
   if (o === "download") return downloadAbort?.abort();
   if (view === "settings") return closeSettings();
+  if (view === "review") return closeReview();
   if (view === "game" && session?.phase === "over") return show("home");
 }
 
@@ -859,7 +1169,7 @@ history.pushState({ pocket: true }, "");
 window.addEventListener("popstate", () => {
   history.pushState({ pocket: true }, "");
   if (padBackJustPressed()) return; // the controller's B already handled this
-  if (topOverlay() || view === "settings" || (view === "game" && session?.phase === "over")) goBack();
+  if (topOverlay() || view === "settings" || view === "review" || (view === "game" && session?.phase === "over")) goBack();
   else if (view === "game") openMenu();
 });
 
@@ -891,6 +1201,7 @@ $("m-new").onclick = async () => {
 };
 $("m-settings").onclick = () => { closeMenu(); openSettings(); };
 $("swap-ab").onclick = () => { setSwapAB(!getSwapAB()); renderSettings(); };
+$("coords-toggle").onclick = () => { showCoords = !showCoords; store.set("pocket.coords", showCoords); renderSettings(); renderBoard(); };
 $("sound-toggle").onclick = () => { setMuted(!isMuted()); renderSettings(); if (!isMuted()) playStone(); };
 $("snd-test").onclick = () => { unlockAudio(); playStone(); setTimeout(() => playStone(2), 700); };
 $("snd-reset").onclick = () => { resetSoundSettings(); renderSliders(); playStone(); };
@@ -903,7 +1214,20 @@ startInput(onPad, (name) => { if (name) toast("Controller connected"); });
 
 // ---------- Offline support ----------
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
-  navigator.serviceWorker.register(new URL("sw.js", document.baseURI)).catch((e) => console.warn("Service worker:", e));
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register(new URL("sw.js", document.baseURI))
+    .then((reg) => {
+      // Look for updates whenever the app comes back to the foreground (when online).
+      document.addEventListener("visibilitychange", () => { if (!document.hidden && navigator.onLine) void reg.update().catch(() => undefined); });
+    })
+    .catch((e) => console.warn("Service worker:", e));
+  // A new version finished installing in the background.
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) return; // first install, nothing to switch
+    const midGame = view === "game" && session?.phase === "playing";
+    if (midGame) toast("Go Pocket was updated. Close and reopen it to use the new version (your game is saved).", 7000);
+    else location.reload();
+  });
 }
 
 // ---------- Boot ----------
