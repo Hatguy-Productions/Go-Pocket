@@ -35,7 +35,8 @@
         <p id="level-note" class="note"></p>
         <div class="row">
           <button id="start" class="primary grow" data-nav>Start game</button>
-          <button id="open-settings" data-nav aria-label="Settings">&#x2699;&#xFE0E; Settings</button>
+          <button id="open-history" data-nav>History</button>
+          <button id="open-settings" data-nav aria-label="Settings">&#x2699;&#xFE0E;</button>
         </div>
       </div>
 
@@ -80,6 +81,7 @@
           <div class="ahead-bar"><div id="ahead-black" class="ahead-black"></div><div class="ahead-mid"></div></div>
           <span id="ahead-label" class="ahead-label"></span>
         </div>
+        <div id="rv-acc" class="rv-acc" hidden></div>
         <div id="rv-graph" class="rv-graph"></div>
         <div id="rv-progress" class="rv-progress"><progress id="rv-bar" max="1" value="0"></progress><span id="rv-progress-text"></span></div>
         <div id="rv-move" class="rv-move"></div>
@@ -94,6 +96,16 @@
         <p id="rv-hints" class="pad-hints"></p>
       </div>
 
+      <!-- Match history -->
+      <div id="history" class="screen" hidden>
+        <div class="title-row">
+          <h1>Match history</h1>
+          <button id="history-back" data-nav>Back</button>
+        </div>
+        <p id="hist-empty" class="note" hidden>No finished games yet. Games are saved here when they end, so you can review them later.</p>
+        <div id="hist-list" class="hist-list scroll"></div>
+        <p id="hist-storage" class="note small"></p>
+      </div>
       <!-- Settings -->
       <div id="settings" class="screen scroll" hidden>
         <div class="title-row">
@@ -108,6 +120,12 @@
           <p id="storage" class="note"></p>
         </section>
 
+        <section class="set-section">
+          <span class="label">Match history</span>
+          <div class="cycler" data-key="keep" tabindex="0" data-nav></div>
+          <p id="hist-storage-settings" class="note"></p>
+          <button id="hist-clear" data-nav>Delete all saved games</button>
+        </section>
         <section class="set-section">
           <span class="label">Controller</span>
           <button id="swap-ab" class="toggle" data-nav></button>
