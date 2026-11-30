@@ -11,7 +11,9 @@ import { BOARD_STYLES, STONE_STYLES, getStyle, setStyle, applyStyle, stoneDefs, 
 import { AiEngine, SimpleEngine, AI_LEVELS, DEFAULT_LEVEL, findLevel } from "./engine.js";
 import { NETWORKS, NetworkId, isDownloaded, downloadNetwork, deleteNetwork, networkUrl, storageEstimate } from "./networks.js";
 import { startInput, PadButton, getSwapAB, setSwapAB, padBackJustPressed } from "./gamepad.js";
-import { TurnAnalysis, MoveReview, Candidate, Point, VERDICT_LABEL, reviewMove } from "../shared/review.js";
+import { TurnAnalysis, MoveReview, Candidate, Point, VERDICT_LABEL, reviewMove, accuracyFor } from "../shared/review.js";
+import * as matches from "./history.js";
+import type { HistoryGame } from "./history.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -35,13 +37,15 @@ interface Session {
   result: GameResult | null;
   aiColor: Color;
   level: string;
+  /** Match-history id, once the finished game has been saved there. */
+  historyId?: string;
 }
 interface Prefs { level: string; size: number; color: "black" | "white" | "random"; handicap: number; rules: Rules; komi: number | null }
 
 let session: Session | null = store.get<Session>("pocket.game");
 let game = new Game({ size: (session?.settings.size ?? 19) as 9 | 13 | 19 });
 let prefs: Prefs = { level: DEFAULT_LEVEL, size: 19, color: "black", handicap: 0, rules: "chinese", komi: null, ...(store.get<Prefs>("pocket.prefs") || {}) };
-type View = "home" | "game" | "settings" | "review";
+type View = "home" | "game" | "settings" | "review" | "history";
 let view: View = "home";
 let settingsReturn: View = "home";
 let engine: AiEngine = new SimpleEngine("Starting…");
@@ -52,6 +56,9 @@ let cursor: [number, number] = [9, 9];
 let usingPad = false;
 let showCoords = store.get<boolean>("pocket.coords") ?? false;
 let hover: [number, number] | null = null;
+/** How many finished games Match history keeps (oldest are dropped first). */
+const KEEP_OPTIONS = [50, 100, 200, 500, 1000];
+let keepGames = store.get<number>("pocket.keep") ?? 200;
 
 const saveSession = () => (session ? store.set("pocket.game", session) : store.del("pocket.game"));
 const savePrefs = () => store.set("pocket.prefs", prefs);
@@ -89,7 +96,7 @@ function confirmBox(text: string): Promise<boolean> {
 let overlayStack: string[] = [];
 function show(v: View) {
   view = v;
-  for (const id of ["home", "game", "settings", "review"]) $(id).hidden = id !== v;
+  for (const id of ["home", "game", "settings", "review", "history"]) $(id).hidden = id !== v;
   render();
   if (usingPad) focusFirst($(v));
 }
@@ -115,7 +122,7 @@ function starPoints(n: number): [number, number][] {
 }
 
 function renderBoard() {
-  const g = view === "review" && review ? review.view : game;
+  const g = view === "review" && review ? review.view : view === "history" && historyPreview ? historyPreview : game;
   const n = g.size;
   // Without coordinates the margin shrinks to just past the edge stones, so the
   // grid and stones get bigger.
@@ -245,7 +252,7 @@ async function maybeAiMove() {
   if (move.type === "resign") {
     s.result = { winner: humanColor(), reason: "resign" };
     s.phase = "over";
-    saveSession();
+    finishGame(s);
     toast("The computer resigned.");
     return render();
   }
@@ -310,7 +317,7 @@ async function doResign() {
   thinking = false;
   s.result = { winner: s.aiColor, reason: "resign" };
   s.phase = "over";
-  saveSession();
+  finishGame(s);
   render();
 }
 
@@ -320,7 +327,7 @@ function acceptScore() {
   const score = game.score(new Set(s.dead));
   s.result = { winner: score.winner, reason: "score", score };
   s.phase = "over";
-  saveSession();
+  finishGame(s);
   render();
   if (usingPad) focusFirst($("over"));
 }
@@ -335,6 +342,31 @@ function resumePlay() {
   saveSession();
   render();
   void maybeAiMove();
+}
+
+/** Save a finished game to Match history. */
+function finishGame(s: Session) {
+  saveSession();
+  void saveToHistory(s);
+}
+
+async function saveToHistory(s: Session): Promise<string | null> {
+  if (s.historyId) return s.historyId;
+  if (!s.result || !s.moves.length) return null;
+  try {
+    const rec = await matches.addGame({
+      date: Date.now(), settings: s.settings, aiColor: s.aiColor, level: s.level,
+      winner: s.result.winner, reason: s.result.reason,
+      margin: s.result.reason === "score" ? Math.abs(s.result.score.margin) : null,
+      moveCount: s.moves.length, moves: matches.encodeMoves(s.moves),
+    }, keepGames);
+    s.historyId = rec.id;
+    if (session === s) saveSession();
+    return rec.id;
+  } catch (e) {
+    console.warn("Couldn't save to match history:", e);
+    return null;
+  }
 }
 
 function startGame(fromPrefs = true) {
@@ -374,6 +406,7 @@ function continueGame() {
 function render() {
   renderBoard();
   if (view === "review") return renderReview();
+  if (view === "history") return;
   if (view === "home") renderHome();
   else if (view === "game") renderGame();
   else if (view === "settings") renderSettings();
@@ -402,6 +435,10 @@ const CYCLERS: Record<string, () => CyclerDef> = {
     label: "Rules", values: [{ v: "chinese", label: "Chinese (area)" }, { v: "japanese", label: "Japanese (territory)" }],
     get: () => prefs.rules, set: (v) => { prefs.rules = v as Rules; prefs.komi = null; },
   }),
+  keep: () => ({
+    label: "Games kept", values: KEEP_OPTIONS.map((v) => ({ v, label: `${v} newest` })),
+    get: () => keepGames, set: (v) => { keepGames = Number(v); store.set("pocket.keep", keepGames); },
+  }),
   komi: () => {
     const def = defaultKomi(prefs.rules, prefs.handicap);
     const vals = [-0.5, 0.5, 5.5, 6.5, 7.5].concat(def).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b);
@@ -422,10 +459,30 @@ function cycle(key: string, dir: 1 | -1) {
   savePrefs();
   renderHome();
   if (key === "size") { game = new Game({ size: prefs.size as 9 | 13 | 19 }); renderBoard(); }
+  if (key === "keep") void applyKeep(dir);
+}
+
+async function applyKeep(dir: number) {
+  const games = await matches.listGames().catch(() => []);
+  if (dir < 0 && games.length > keepGames) {
+    if (!(await confirmBox(`Keep only the ${keepGames} newest games? The ${games.length - keepGames} oldest will be deleted.`))) {
+      keepGames = KEEP_OPTIONS.find((v) => v >= games.length) ?? KEEP_OPTIONS[KEEP_OPTIONS.length - 1];
+      store.set("pocket.keep", keepGames);
+      renderHome();
+      return renderHistoryStorage();
+    }
+    await matches.prune(keepGames).catch(() => undefined);
+  }
+  renderHistoryStorage();
 }
 
 function renderHome() {
   $("continue").hidden = !(session && session.phase !== "over" && session.moves.length > 0);
+  renderCyclers();
+  renderHomeNote();
+}
+
+function renderCyclers() {
   for (const el of document.querySelectorAll<HTMLElement>(".cycler")) {
     const key = el.dataset.key!;
     const d = CYCLERS[key]();
@@ -437,6 +494,8 @@ function renderHome() {
     el.querySelector(".cyc-label")!.textContent = d.label;
     el.querySelector(".cyc-value")!.textContent = d.values.find((x) => x.v === d.get())?.label ?? String(d.get());
   }
+}
+function renderHomeNote() {
   const level = findLevel(prefs.level);
   const note = $("level-note");
   if (engine.kind === "simple") note.textContent = `${engine.status().message} The opponent is the simple built-in AI.`;
@@ -549,6 +608,8 @@ function openSettings() {
 }
 
 function renderSettings() {
+  renderHistoryStorage();
+  renderCyclers();
   // Engine and networks
   const st = engine.status();
   $("engine-status").textContent = st.message;
@@ -744,6 +805,11 @@ async function refreshEngineNetworks() {
 // ---------- Game review ----------
 interface ReviewState {
   key: string;
+  /** Match-history id the review is saved under (null if history isn't available). */
+  id: string | null;
+  aiColor: Color;
+  /** Screen to go back to. */
+  from: View;
   settings: GameSettings;
   moves: Move[];
   focus: Color;
@@ -763,31 +829,71 @@ const reviewKey = (s: Session) => JSON.stringify([s.settings, s.moves]);
 const pointName = (p: Point, n: number) => (p ? coordName(p[0], p[1], n) : "pass");
 const pctStr = (x: number) => (x >= 0.995 ? ">99%" : x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
 
-function openReview() {
+interface ReviewSource { id: string | null; settings: GameSettings; moves: Move[]; aiColor: Color; level: string }
+
+/** Review the game that just finished. */
+async function openReview() {
   const s = session;
   if (!s || !s.moves.length) return;
-  if (engine.kind !== "katago") return toast("Game review needs KataGo, which isn't running. See Settings.", 5000);
-  const key = reviewKey(s);
-  const level = findLevel(s.level);
-  // Explain moves in terms of the rank you chose to play against (near your own level).
-  const profile = level.profile ?? "rank_5k";
+  const id = await saveToHistory(s);
+  await openReviewFor({ id, settings: s.settings, moves: s.moves.slice(), aiColor: s.aiColor, level: s.level }, "game");
+}
+
+async function openReviewFor(src: ReviewSource, from: View) {
+  const key = src.id ?? JSON.stringify([src.settings, src.moves]);
   if (!review || review.key !== key) {
-    const saved = store.get<{ key: string; turns: (TurnAnalysis | null)[] }>("pocket.review");
+    let turns: (TurnAnalysis | null)[] | null = null;
+    if (src.id) turns = await matches.loadReview(src.id).catch(() => null);
+    if (!turns) {
+      // Progress saved before Match history existed (same game).
+      const legacy = store.get<{ key: string; turns: (TurnAnalysis | null)[] }>("pocket.review");
+      if (legacy && legacy.key === JSON.stringify([src.settings, src.moves])) turns = legacy.turns;
+    }
+    if (!turns || turns.length !== src.moves.length + 1) turns = new Array(src.moves.length + 1).fill(null);
+    const level = findLevel(src.level);
+    // Explain moves in terms of the rank you chose to play against (near your own level).
+    const profile = level.profile ?? "rank_5k";
     review = {
-      key, settings: s.settings, moves: s.moves.slice(), focus: other(s.aiColor) as Color,
+      key, id: src.id, aiColor: src.aiColor, from, settings: src.settings, moves: src.moves, focus: other(src.aiColor) as Color,
       humanProfile: profile, rankLabel: profile.replace("rank_", "").replace("k", " kyu").replace("d", " dan"),
-      turns: saved && saved.key === key ? saved.turns : new Array(s.moves.length + 1).fill(null),
-      k: 0, view: new Game(s.settings), showPv: false, showTerr: false, running: false, run: 0,
+      turns, k: 0, view: new Game(src.settings), showPv: false, showTerr: false, running: false, run: 0,
     };
-    review.k = firstMistake() ?? s.moves.length;
+    review.k = firstMistake() ?? src.moves.length;
+  }
+  review.from = from;
+  const complete = review.turns.every(Boolean);
+  if (!complete && engine.kind !== "katago") {
+    toast("Game review needs KataGo, which isn't running. See Settings.", 5000);
+    if (!review.turns.some(Boolean)) return;
   }
   show("review");
-  void runReview();
+  if (!complete && engine.kind === "katago") void runReview();
 }
 
 function firstMistake(): number | null {
   const worst = worstMoves(1)[0];
   return worst ? worst.k : null;
+}
+
+/** Resolves when the app is visible again (Android may take the GPU away while it's hidden). */
+function whenVisible(): Promise<void> {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((resolve) => {
+    const on = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", on); resolve(); } };
+    document.addEventListener("visibilitychange", on);
+  });
+}
+
+function reviewAccuracy(r: ReviewState) {
+  return { you: accuracyFor(r.moves, r.turns, r.focus), cpu: accuracyFor(r.moves, r.turns, r.aiColor) };
+}
+
+function saveReviewProgress(r: ReviewState) {
+  if (!r.id) return;
+  const complete = r.turns.every(Boolean);
+  const a = complete ? reviewAccuracy(r) : null;
+  const acc = a && a.you && a.cpu ? { you: a.you.accuracy, cpu: a.cpu.accuracy } : null;
+  void matches.saveReview(r.id, r.turns, acc).catch((e) => console.warn("Couldn't save review:", e));
 }
 
 async function runReview() {
@@ -797,14 +903,21 @@ async function runReview() {
   if (!todo.length) return;
   r.running = true;
   const run = ++r.run;
+  let lighter = false;
   renderReview();
   try {
+    let sinceSave = 0;
     for (const i of todo) {
+      await whenVisible();
       if (review !== r || r.run !== run) return;
-      r.turns[i] = await engine.analyze(new Game(r.settings, r.moves.slice(0, i)), r.humanProfile);
+      // The human-style network only matters where it's your move next (it explains
+      // how findable the better move was), so skip it elsewhere: half the work.
+      const yourMoveNext = r.moves[i]?.color === r.focus;
+      r.turns[i] = await engine.analyze(new Game(r.settings, r.moves.slice(0, i)), yourMoveNext ? r.humanProfile : null);
+      if (++sinceSave >= 5) { saveReviewProgress(r); sinceSave = 0; }
       if (view === "review") renderReview();
     }
-    store.set("pocket.review", { key: r.key, turns: r.turns });
+    saveReviewProgress(r);
     if (view === "review") {
       toast("Review finished.");
       // Jump to the biggest mistake once everything is in.
@@ -812,16 +925,27 @@ async function runReview() {
       if (m !== null && r.k === r.moves.length) { r.k = m; renderReview(); }
     }
   } catch (e) {
-    toast(`Review stopped: ${(e as Error).message}`, 6000);
+    saveReviewProgress(r);
+    if (review === r && r.run === run && engine.useLightReview?.()) {
+      // Full strength stalled even after a restart: finish with the small network.
+      toast("Full-strength review kept stalling, so it's finishing with the lighter network.", 6000);
+      lighter = true;
+    } else {
+      const done = r.turns.filter(Boolean).length;
+      toast(`Review paused at ${done}/${r.turns.length} (${(e as Error).message}). Open the review again to continue from there.`, 8000);
+    }
   } finally {
     if (r.run === run) r.running = false;
     if (view === "review") renderReview();
   }
+  if (lighter) void runReview();
 }
 
 function closeReview() {
+  const from = review?.from ?? "game";
   if (review) { review.run++; review.running = false; }
-  show("game");
+  if (from === "history") return openHistory();
+  show(session ? "game" : "home");
 }
 
 function moveReviewAt(k: number): MoveReview | null {
@@ -921,12 +1045,27 @@ function renderReview() {
   }
   renderReviewGraph(r);
 
+  // Accuracy for the whole game (or so far).
+  const acc = reviewAccuracy(r);
+  const accEl = $("rv-acc");
+  accEl.hidden = !acc.you;
+  if (acc.you) {
+    accEl.innerHTML = `<span class="acc-label">Accuracy${done === total ? "" : " so far"}</span>`
+      + `<span class="acc you"><b>${acc.you.accuracy}%</b> You</span>`
+      + (acc.cpu ? `<span class="acc cpu"><b>${acc.cpu.accuracy}%</b> CPU</span>` : "");
+    accEl.title = `Average points lost per move: you ${acc.you.avgLoss}${acc.cpu ? `, CPU ${acc.cpu.avgLoss}` : ""}`;
+  }
+
   // This move
   const box = $("rv-move");
   box.replaceChildren();
   const para = (html: string) => { const p = document.createElement("p"); p.innerHTML = html; box.appendChild(p); };
   if (r.k === 0) {
     para(`<span class="rv-title">Start · ${r.moves.length} moves</span>`);
+    if (acc.you) {
+      const c = acc.you.counts;
+      para(`Your moves: ${c.best + c.good} good, ${c.inaccuracy} inaccurac${c.inaccuracy === 1 ? "y" : "ies"}, ${c.mistake} mistake${c.mistake === 1 ? "" : "s"}, ${c.blunder} blunder${c.blunder === 1 ? "" : "s"}. On average you lost ${acc.you.avgLoss} points per move.`);
+    }
     para(usingPad ? "◀ ▶ step through moves. L1/R1 jump between your mistakes." : "Step through with the arrows, or tap the graph.");
   } else {
     const m = r.moves[r.k - 1];
@@ -1150,6 +1289,7 @@ function goBack() {
   if (o === "download") return downloadAbort?.abort();
   if (view === "settings") return closeSettings();
   if (view === "review") return closeReview();
+  if (view === "history") return show("home");
   if (view === "game" && session?.phase === "over") return show("home");
 }
 
@@ -1169,7 +1309,7 @@ history.pushState({ pocket: true }, "");
 window.addEventListener("popstate", () => {
   history.pushState({ pocket: true }, "");
   if (padBackJustPressed()) return; // the controller's B already handled this
-  if (topOverlay() || view === "settings" || view === "review" || (view === "game" && session?.phase === "over")) goBack();
+  if (topOverlay() || view === "settings" || view === "review" || view === "history" || (view === "game" && session?.phase === "over")) goBack();
   else if (view === "game") openMenu();
 });
 
@@ -1177,6 +1317,14 @@ window.addEventListener("popstate", () => {
 $("continue").onclick = continueGame;
 $("start").onclick = () => startGame();
 $("open-settings").onclick = openSettings;
+$("open-history").onclick = () => openHistory();
+$("history-back").onclick = () => show("home");
+$("hist-clear").onclick = async () => {
+  if (!(await confirmBox("Delete every saved game and review?"))) return;
+  await matches.deleteAll().catch(() => undefined);
+  if (session) session.historyId = undefined;
+  renderHistoryStorage();
+};
 $("settings-back").onclick = closeSettings;
 $("pass").onclick = doPass;
 $("undo").onclick = doUndo;
@@ -1236,3 +1384,82 @@ if (session && session.phase !== "over" && session.moves.length) game = new Game
 else game = new Game({ size: prefs.size as 9 | 13 | 19 });
 show("home");
 void setupEngine();
+
+// ---------- Match history ----------
+let historyPreview: Game | null = null;
+
+const fmtDate = (t: number) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: new Date(t).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+const levelName = (id: string) => { const l = findLevel(id); return l.profile ? l.id.replace("k", " kyu").replace("d", " dan") : "Full strength"; };
+function fmtBytes(b: number) { return b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`; }
+
+function historyResult(g: HistoryGame): { text: string; won: boolean | null } {
+  const you = other(g.aiColor);
+  if (g.winner === null) return { text: "Draw", won: null };
+  const won = g.winner === you;
+  if (g.reason === "resign") return { text: won ? "Won · CPU resigned" : "Lost · resigned", won };
+  return { text: `${won ? "Won" : "Lost"} by ${g.margin}`, won };
+}
+
+async function openHistory() {
+  show("history");
+  const list = $("hist-list");
+  list.replaceChildren();
+  let games: HistoryGame[] = [];
+  try { games = await matches.listGames(); }
+  catch { list.innerHTML = `<p class="note">Match history isn't available in this browser.</p>`; return; }
+  if (view !== "history") return;
+  $("hist-empty").hidden = games.length > 0;
+  historyPreview = null;
+  for (const g of games) {
+    const row = document.createElement("div");
+    row.className = "hist-row";
+    const b = document.createElement("button");
+    b.className = "hist-item";
+    b.dataset.nav = "";
+    const r = historyResult(g);
+    const n = g.settings.size;
+    const acc = g.accuracy ? `${g.accuracy.you}% accuracy`
+      : g.reviewed ? `Review ${Math.round((g.reviewed / (g.moveCount + 1)) * 100)}% done` : "Not reviewed";
+    b.innerHTML = `<span class="h-top"><span class="h-res ${r.won === null ? "" : r.won ? "won" : "lost"}">${r.text}</span><span class="h-date">${fmtDate(g.date)}</span></span>`
+      + `<span class="h-sub">${n}×${n} · vs ${levelName(g.level)} · ${g.moveCount} moves · ${acc}</span>`;
+    const src = () => ({ id: g.id, settings: g.settings, moves: matches.decodeMoves(g.moves), aiColor: g.aiColor, level: g.level });
+    b.onclick = () => void openReviewFor(src(), "history");
+    const preview = () => { try { historyPreview = new Game(g.settings, src().moves); renderBoard(); } catch { /* ignore */ } };
+    b.addEventListener("focus", preview);
+    b.addEventListener("pointerenter", preview);
+    const del = document.createElement("button");
+    del.className = "hist-del";
+    del.dataset.nav = "";
+    del.setAttribute("aria-label", "Delete this game");
+    del.textContent = "\u2715";
+    del.onclick = async () => {
+      if (!(await confirmBox(`Delete this game from ${fmtDate(g.date)}?`))) return;
+      await matches.deleteGame(g.id).catch(() => undefined);
+      if (session?.historyId === g.id) session.historyId = undefined;
+      if (review?.id === g.id) review = null;
+      const next = (row.nextElementSibling || row.previousElementSibling)?.querySelector<HTMLElement>(".hist-item");
+      row.remove();
+      $("hist-empty").hidden = !!list.childElementCount;
+      if (next) next.focus(); else focusFirst($("history"));
+      renderHistoryStorage();
+    };
+    row.append(b, del);
+    list.appendChild(row);
+  }
+  if (games[0]) { historyPreview = new Game(games[0].settings, matches.decodeMoves(games[0].moves)); renderBoard(); }
+  renderHistoryStorage();
+  if (usingPad) focusFirst($("history"));
+}
+
+async function renderHistoryStorage() {
+  let games: HistoryGame[] = [];
+  try { games = await matches.listGames(); } catch { /* unavailable */ }
+  const bytes = games.reduce((n, g) => n + g.bytes, 0);
+  const text = games.length
+    ? `${games.length} game${games.length === 1 ? "" : "s"} saved, using about ${fmtBytes(bytes)}. Keeps the ${keepGames} newest.`
+    : `No games saved yet. Keeps the ${keepGames} newest.`;
+  $("hist-storage").textContent = text;
+  $("hist-storage-settings").textContent = games.length
+    ? `${games.length} game${games.length === 1 ? "" : "s"} saved, using about ${fmtBytes(bytes)}. A reviewed 19×19 game takes about 150 KB; one without a review about 1 KB.`
+    : "No games saved yet. A reviewed 19×19 game takes about 150 KB; one without a review about 1 KB.";
+}

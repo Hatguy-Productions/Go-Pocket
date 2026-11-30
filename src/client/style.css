@@ -193,3 +193,21 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .o-suggest-a { stroke: #2c6fbb; } .o-suggest-b { stroke: #2e8b57; }
 .o-label { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .o-pv-num { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+
+/* Accuracy in review */
+.rv-acc { display: flex; align-items: baseline; gap: .7em; font-size: .85em; }
+.rv-acc .acc-label { color: var(--muted); font-size: .9em; }
+.rv-acc .acc b { font-size: 1.15em; margin-right: .2em; }
+.rv-acc .acc.you b { color: var(--accent); }
+
+/* Match history */
+.hist-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: .35em; padding: 3px; margin: -3px; }
+.hist-row { display: flex; gap: .35em; }
+.hist-item { flex: 1; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .15em; padding: .4em .6em; }
+.h-top { display: flex; justify-content: space-between; gap: .5em; }
+.h-res { font-weight: 700; }
+.h-res.won { color: var(--accent); } .h-res.lost { color: var(--danger); }
+.h-date { color: var(--muted); font-size: .85em; white-space: nowrap; }
+.h-sub { color: var(--muted); font-size: .78em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-del { padding: .3em .7em; color: var(--muted); }
+.note.small { font-size: .75em; }

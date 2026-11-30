@@ -1,0 +1,214 @@
+// Match history: finished games and their reviews, kept on the device in IndexedDB.
+// Games are stored in a compact text form so hundreds fit in a few megabytes.
+import type { Color, GameSettings, Move } from "../shared/go.js";
+import { BLACK, WHITE } from "../shared/go.js";
+import type { TurnAnalysis, Candidate, Point } from "../shared/review.js";
+
+export interface Accuracy { you: number; cpu: number }
+
+/** One finished game, as listed in Match history. */
+export interface HistoryGame {
+  id: string;
+  /** When the game finished (ms since 1970). */
+  date: number;
+  settings: GameSettings;
+  aiColor: Color;
+  level: string;
+  /** Who won (null = draw) and how. */
+  winner: Color | null;
+  reason: "resign" | "score";
+  /** Winning margin in points, for scored games. */
+  margin: number | null;
+  moveCount: number;
+  /** Moves, 2 characters each (see encodeMoves). */
+  moves: string;
+  /** Set once the game has been fully reviewed. */
+  accuracy?: Accuracy;
+  /** Analysed positions so far (for "review in progress"). */
+  reviewed?: number;
+  /** Stored size in bytes, game plus review, for the storage display. */
+  bytes: number;
+}
+
+// ---------- Compact encoding ----------
+// A point is two letters, as in SGF ("aa" = top-left); lowercase for Black, uppercase
+// for White. Pass is "tt"/"TT".
+const L = "abcdefghijklmnopqrs";
+
+function pt(p: Point): string {
+  return p ? L[p[0]] + L[p[1]] : "tt";
+}
+function unpt(s: string, i: number): Point {
+  const a = s.charCodeAt(i) - 97, b = s.charCodeAt(i + 1) - 97;
+  return a === 19 && b === 19 ? null : [a, b];
+}
+
+export function encodeMoves(moves: Move[]): string {
+  return moves.map((m) => {
+    const s = m.type === "pass" ? "tt" : L[m.x] + L[m.y];
+    return m.color === WHITE ? s.toUpperCase() : s;
+  }).join("");
+}
+
+export function decodeMoves(s: string): Move[] {
+  const out: Move[] = [];
+  for (let i = 0; i + 1 < s.length; i += 2) {
+    const pair = s.slice(i, i + 2);
+    const color: Color = pair === pair.toUpperCase() ? WHITE : BLACK;
+    const p = unpt(pair.toLowerCase(), 0);
+    out.push(p ? { color, type: "play", x: p[0], y: p[1] } : { color, type: "pass" });
+  }
+  return out;
+}
+
+/**
+ * One analysed position as a short string:
+ *   lead|winrate‰|ownership|cand;cand;…
+ * ownership: one character per point, value -1..1 mapped to "0".."z"-ish range (char 40 + 0..80);
+ * cand: move,lead,winrate‰,human‰ (or empty),pv (2 letters per point).
+ */
+function encodeTurn(t: TurnAnalysis | null): string | null {
+  if (!t) return null;
+  const own = t.ownership ? t.ownership.map((v) => String.fromCharCode(40 + Math.round((Math.max(-1, Math.min(1, v)) + 1) * 40))).join("") : "";
+  const cands = t.candidates.map((c) => [
+    pt(c.move), c.scoreLead, Math.round(c.winrate * 1000),
+    c.humanPrior === null ? "" : Math.round(c.humanPrior * 1000),
+    c.pv.map(pt).join(""),
+  ].join(",")).join(";");
+  return [t.scoreLead, Math.round(t.winrate * 1000), own, cands].join("|");
+}
+
+function decodeTurn(s: string | null, turn: number): TurnAnalysis | null {
+  if (!s) return null;
+  // Ownership characters never include "|", so splitting is safe (char 40..120 excludes 124).
+  const [lead, wr, own, cands] = s.split("|");
+  const ownership = own ? Array.from(own, (ch) => Math.round(((ch.charCodeAt(0) - 40) / 40 - 1) * 100) / 100) : null;
+  const candidates: Candidate[] = cands ? cands.split(";").map((c) => {
+    const [mv, cl, cw, hp, pv] = c.split(",");
+    const pvPts: Point[] = [];
+    for (let i = 0; i + 1 < (pv || "").length; i += 2) pvPts.push(unpt(pv, i));
+    return {
+      move: unpt(mv, 0), scoreLead: Number(cl), winrate: Number(cw) / 1000,
+      humanPrior: hp === "" ? null : Number(hp) / 1000, pv: pvPts,
+    };
+  }) : [];
+  return { turn, scoreLead: Number(lead), winrate: Number(wr) / 1000, candidates, ownership };
+}
+
+export function encodeTurns(turns: (TurnAnalysis | null)[]): (string | null)[] {
+  return turns.map(encodeTurn);
+}
+export function decodeTurns(enc: (string | null)[]): (TurnAnalysis | null)[] {
+  return enc.map((s, i) => decodeTurn(s, i));
+}
+
+// ---------- IndexedDB ----------
+const DB = "go-pocket";
+const GAMES = "games";
+const REVIEWS = "reviews";
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function db(): Promise<IDBDatabase> {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB, 1);
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains(GAMES)) d.createObjectStore(GAMES, { keyPath: "id" });
+        if (!d.objectStoreNames.contains(REVIEWS)) d.createObjectStore(REVIEWS);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => { dbPromise = null; reject(req.error); };
+    });
+  }
+  return dbPromise;
+}
+
+function done(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+function result<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+const textBytes = (s: string) => s.length; // stored text is plain ASCII
+
+/** All saved games, newest first. */
+export async function listGames(): Promise<HistoryGame[]> {
+  const d = await db();
+  const all = await result(d.transaction(GAMES).objectStore(GAMES).getAll() as IDBRequest<HistoryGame[]>);
+  return all.sort((a, b) => b.date - a.date);
+}
+
+export async function getGame(id: string): Promise<HistoryGame | null> {
+  const d = await db();
+  return (await result(d.transaction(GAMES).objectStore(GAMES).get(id) as IDBRequest<HistoryGame | undefined>)) ?? null;
+}
+
+/** Save a finished game, then drop the oldest games beyond `keep`. */
+export async function addGame(g: Omit<HistoryGame, "id" | "bytes">, keep: number): Promise<HistoryGame> {
+  const rec: HistoryGame = { ...g, id: `${g.date.toString(36)}-${Math.random().toString(36).slice(2, 7)}`, bytes: 0 };
+  rec.bytes = 200 + textBytes(rec.moves);
+  const d = await db();
+  const tx = d.transaction(GAMES, "readwrite");
+  tx.objectStore(GAMES).put(rec);
+  await done(tx);
+  await prune(keep);
+  return rec;
+}
+
+export async function prune(keep: number): Promise<number> {
+  const games = await listGames();
+  const extra = games.slice(keep);
+  if (!extra.length) return 0;
+  const d = await db();
+  const tx = d.transaction([GAMES, REVIEWS], "readwrite");
+  for (const g of extra) { tx.objectStore(GAMES).delete(g.id); tx.objectStore(REVIEWS).delete(g.id); }
+  await done(tx);
+  return extra.length;
+}
+
+export async function deleteGame(id: string): Promise<void> {
+  const d = await db();
+  const tx = d.transaction([GAMES, REVIEWS], "readwrite");
+  tx.objectStore(GAMES).delete(id);
+  tx.objectStore(REVIEWS).delete(id);
+  await done(tx);
+}
+
+export async function deleteAll(): Promise<void> {
+  const d = await db();
+  const tx = d.transaction([GAMES, REVIEWS], "readwrite");
+  tx.objectStore(GAMES).clear();
+  tx.objectStore(REVIEWS).clear();
+  await done(tx);
+}
+
+export async function loadReview(id: string): Promise<(TurnAnalysis | null)[] | null> {
+  const d = await db();
+  const enc = await result(d.transaction(REVIEWS).objectStore(REVIEWS).get(id) as IDBRequest<(string | null)[] | undefined>);
+  return enc ? decodeTurns(enc) : null;
+}
+
+/** Save review progress, and the accuracy once it's complete. */
+export async function saveReview(id: string, turns: (TurnAnalysis | null)[], accuracy: Accuracy | null): Promise<void> {
+  const d = await db();
+  const enc = encodeTurns(turns);
+  const tx = d.transaction([GAMES, REVIEWS], "readwrite");
+  const games = tx.objectStore(GAMES);
+  const g = await result(games.get(id) as IDBRequest<HistoryGame | undefined>);
+  if (!g) { tx.abort(); return; } // the game was deleted meanwhile
+  tx.objectStore(REVIEWS).put(enc, id);
+  g.reviewed = turns.filter(Boolean).length;
+  if (accuracy) g.accuracy = accuracy;
+  g.bytes = 200 + textBytes(g.moves) + enc.reduce((n, s) => n + (s ? textBytes(s) : 0), 0);
+  games.put(g);
+  await done(tx);
+}

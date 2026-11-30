@@ -54,6 +54,8 @@ export interface AiEngine {
    * likely a player of that rank is to find each move, when the human network is available.
    */
   analyze(game: Game, humanProfile: string | null): Promise<TurnAnalysis>;
+  /** Fall back to a lighter review network after repeated stalls; false if there's nothing lighter. */
+  useLightReview?(): boolean;
 }
 
 /** Fallback AI: weak, instant, needs no downloads. */
