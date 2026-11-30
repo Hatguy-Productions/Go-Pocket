@@ -1,7 +1,7 @@
 // KataGo running on the device, through the browser engine from web-katrain
 // (MIT, see src/katrain/LICENSE). Loaded on demand so the rest of the app works
 // even where this can't run.
-import { getKataGoEngineClient } from "../katrain/engine/katago/client";
+import { getKataGoEngineClient, resetKataGoEngineClientForTests } from "../katrain/engine/katago/client";
 import {
   blendHumanChosenMove, chooseIndexWithTemperature, interpolateEarly, humanBotPresets,
   type HumanChosenCandidate,
@@ -14,6 +14,14 @@ import { parseCoordName } from "../shared/go";
 
 /** Search size per position for game review: enough to judge moves, quick enough for a whole game. */
 const REVIEW_VISITS: Record<number, [strong: number, small: number]> = { 9: [120, 220], 13: [90, 160], 19: [64, 120] };
+/**
+ * Positions sent to the graphics chip at once with the full-strength network. The
+ * chip also draws the screen, so big batches of a big network can lock the display
+ * up; small ones keep each job short.
+ */
+const STRONG_BATCH = 4;
+/** Longest a single request may take before KataGo is treated as stuck and restarted. */
+const STUCK_MS = { move: 120_000, review: 75_000, score: 60_000 };
 
 export interface KataGoUrls {
   /** Small bundled network: runs the search for the human-style levels. */
@@ -69,6 +77,53 @@ export class KataGoEngine implements AiEngine {
 
   setUrls(urls: KataGoUrls) { this.urls = urls; }
 
+  /**
+   * Start a fresh KataGo worker. A worker can die mid-task (the browser reclaiming
+   * memory or the GPU, e.g. when the screen turns off); the old one then rejects
+   * every request, so it has to be replaced.
+   */
+  async restart(): Promise<void> {
+    resetKataGoEngineClientForTests();
+    this.client = getKataGoEngineClient();
+    this.ready = false;
+    await this.client.init(this.urls.small);
+    this.lastModel = this.urls.small;
+    this.backend = this.client.getEngineInfo().backend || this.backend;
+    this.ready = true;
+  }
+
+  /**
+   * Run a request; if KataGo fails or stops answering, restart it and try once more.
+   * A stuck graphics chip never reports an error, so a timer catches that case.
+   */
+  private async withRetry<T>(fn: () => Promise<T>, stuckMs: number): Promise<T> {
+    try {
+      return await this.watch(fn(), stuckMs);
+    } catch (first) {
+      console.warn("KataGo request failed, restarting the engine:", first);
+      await this.restart();
+      return this.watch(fn(), stuckMs);
+    }
+  }
+
+  private watch<T>(p: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stuck = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("KataGo stopped responding")), ms);
+    });
+    return Promise.race([p, stuck]).finally(() => clearTimeout(timer));
+  }
+
+  /** Set when full-strength review stalled twice; review then uses the small network. */
+  private lightReview = false;
+
+  /** Switch review to the small network. Returns false if it was already on it. */
+  useLightReview(): boolean {
+    if (this.lightReview || !this.urls.strong) return false;
+    this.lightReview = true;
+    return true;
+  }
+
   status(): EngineStatus {
     if (!this.ready) return { state: "loading", message: "Starting KataGo…" };
     const gpu = this.backend === "webgpu" ? "graphics chip (WebGPU)" : this.backend === "wasm" ? "processor (WebAssembly)" : this.backend;
@@ -100,16 +155,18 @@ export class KataGoEngine implements AiEngine {
 
     const preset = humanBotPresets.imitate;
     const n = game.size;
-    const analysis = await this.client.analyze({
+    const humanUrl = this.urls.human;
+    const profile = level.profile;
+    const analysis = await this.withRetry(() => this.client.analyze({
       ...this.base(game),
       modelUrl: (this.lastModel = this.urls.small),
       visits: HUMAN_VISITS,
       topK: 50,
       ownershipMode: "none",
-      humanModelUrl: this.urls.human,
-      humanSlProfile: level.profile,
+      humanModelUrl: humanUrl,
+      humanSlProfile: profile,
       humanSlRootExploreProb: preset.rootExploreProbWeightless,
-    });
+    }), STUCK_MS.move);
     const human = analysis.humanPolicy;
     if (!human) throw new Error("KataGo didn't return a human-style policy.");
 
@@ -142,9 +199,10 @@ export class KataGoEngine implements AiEngine {
 
   private async fullStrength(game: Game): Promise<AiMove> {
     if (!this.urls.strong) throw new Error("The full-strength network isn't downloaded yet.");
-    const analysis = await this.client.analyze({
-      ...this.base(game), modelUrl: (this.lastModel = this.urls.strong), visits: FULL_VISITS, topK: 5, ownershipMode: "none",
-    });
+    const analysis = await this.withRetry(() => this.client.analyze({
+      ...this.base(game), modelUrl: (this.lastModel = this.urls.strong!), visits: FULL_VISITS, topK: 5, ownershipMode: "none",
+      batchSize: STRONG_BATCH,
+    }), STUCK_MS.move);
     const best = analysis.moves.find((m) => m.order === 0) || analysis.moves[0];
     if (!best || best.x < 0) return { type: "pass" };
     return { type: "play", x: best.x, y: best.y };
@@ -153,18 +211,20 @@ export class KataGoEngine implements AiEngine {
   async analyze(game: Game, humanProfile: string | null): Promise<TurnAnalysis> {
     const n = game.size;
     // The full-strength network judges positions much better; the small one is the fallback.
-    const strong = !!this.urls.strong;
+    const strong = !!this.urls.strong && !this.lightReview;
     const visits = (REVIEW_VISITS[n] || REVIEW_VISITS[19])[strong ? 0 : 1];
     const useHuman = !!(humanProfile && this.urls.human);
-    const a = await this.client.analyze({
+    const a = await this.withRetry(() => this.client.analyze({
       ...this.base(game),
       modelUrl: (this.lastModel = strong ? this.urls.strong! : this.urls.small),
       visits,
       topK: 8,
       analysisPvLen: 10,
       ownershipMode: "root",
+      // Smaller batches take longer per position, so allow a bit more time to reach the visits.
+      ...(strong ? { batchSize: STRONG_BATCH, maxTimeMs: 2500 } : {}),
       ...(useHuman ? { humanModelUrl: this.urls.human!, humanSlProfile: humanProfile! } : {}),
-    });
+    }), STUCK_MS.review);
     const r1 = (x: number) => Math.round(x * 10) / 10;
     const candidates = a.moves
       .slice()
@@ -189,9 +249,11 @@ export class KataGoEngine implements AiEngine {
   }
 
   async deadStones(game: Game): Promise<number[]> {
-    const analysis = await this.client.analyze({
-      ...this.base(game), modelUrl: this.lastModel || this.urls.small, visits: 64, topK: 1, ownershipMode: "root",
-    });
+    const model = this.lastModel || this.urls.small;
+    const analysis = await this.withRetry(() => this.client.analyze({
+      ...this.base(game), modelUrl: model, visits: 64, topK: 1, ownershipMode: "root",
+      ...(model === this.urls.strong ? { batchSize: STRONG_BATCH } : {}),
+    }), STUCK_MS.score);
     const own = analysis.ownership;
     const dead: number[] = [];
     for (let p = 0; p < game.board.length; p++) {
