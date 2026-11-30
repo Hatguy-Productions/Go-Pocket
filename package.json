@@ -1,0 +1,25 @@
+{
+  "name": "go-pocket",
+  "version": "0.1.0",
+  "description": "Play Go against KataGo, fully offline, on an Android handheld (built for the Retroid Pocket 6).",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "copy:wasm": "node scripts/copy-tfjs-wasm.mjs",
+    "build": "npm run copy:wasm && vite build",
+    "dev": "npm run copy:wasm && vite --host",
+    "preview": "vite preview --host",
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@tensorflow/tfjs": "^4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "^4.22.0",
+    "@tensorflow/tfjs-backend-webgpu": "^4.22.0",
+    "pako": "^2.1.0"
+  },
+  "devDependencies": {
+    "@types/pako": "^2.0.4",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4"
+  }
+}

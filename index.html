@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#1f1d1a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Go Pocket</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/src/client/style.css">
+</head>
+<body>
+  <main class="app">
+    <section class="board-wrap">
+      <div id="board" class="board" aria-label="Go board"></div>
+    </section>
+
+    <aside class="panel">
+      <!-- Home / new game -->
+      <div id="home" class="screen" hidden>
+        <div class="title-row">
+          <h1><span class="logo"></span>Go Pocket</h1>
+          <span id="ai-badge" class="badge"></span>
+        </div>
+        <button id="continue" class="primary wide" data-nav hidden>Continue game</button>
+        <div class="cyclers">
+          <div class="cycler" data-key="level" tabindex="0" data-nav></div>
+          <div class="cycler" data-key="size" tabindex="0" data-nav></div>
+          <div class="cycler" data-key="color" tabindex="0" data-nav></div>
+          <div class="cycler" data-key="handicap" tabindex="0" data-nav></div>
+          <div class="cycler" data-key="rules" tabindex="0" data-nav></div>
+          <div class="cycler" data-key="komi" tabindex="0" data-nav></div>
+        </div>
+        <p id="level-note" class="note"></p>
+        <div class="row">
+          <button id="start" class="primary grow" data-nav>Start game</button>
+          <button id="open-settings" data-nav aria-label="Settings">&#x2699;&#xFE0E; Settings</button>
+        </div>
+      </div>
+
+      <!-- In a game -->
+      <div id="game" class="screen" hidden>
+        <div class="players">
+          <div class="player" id="p-black"><span class="stone black"></span><span class="pname"></span><span class="caps"></span></div>
+          <div class="player" id="p-white"><span class="stone white"></span><span class="pname"></span><span class="caps"></span></div>
+        </div>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+        <p id="last-move" class="note"></p>
+
+        <div id="scoring" class="scoring" hidden>
+          <table id="score-table" class="score-table"></table>
+          <div class="row">
+            <button id="accept" class="primary grow" data-nav>Accept</button>
+            <button id="resume" class="grow" data-nav>Resume</button>
+          </div>
+        </div>
+
+        <div id="over" class="over" hidden>
+          <div class="row">
+            <button id="rematch" class="primary grow" data-nav>Play again</button>
+            <button id="to-home" class="grow" data-nav>New game</button>
+          </div>
+        </div>
+
+        <div id="controls" class="row">
+          <button id="pass" class="grow" data-nav>Pass</button>
+          <button id="undo" class="grow" data-nav>Undo</button>
+          <button id="menu-btn" class="grow" data-nav>Menu</button>
+        </div>
+        <p id="pad-hints" class="pad-hints"></p>
+      </div>
+
+      <!-- Settings -->
+      <div id="settings" class="screen scroll" hidden>
+        <div class="title-row">
+          <h1>Settings</h1>
+          <button id="settings-back" data-nav>Back</button>
+        </div>
+
+        <section class="set-section">
+          <span class="label">Computer opponent</span>
+          <p id="engine-status" class="note"></p>
+          <div id="networks" class="networks"></div>
+          <p id="storage" class="note"></p>
+        </section>
+
+        <section class="set-section">
+          <span class="label">Controller</span>
+          <button id="swap-ab" class="toggle" data-nav></button>
+          <p class="note">Turn this on if A and B feel backwards (Nintendo-style layout).</p>
+        </section>
+
+        <section class="set-section">
+          <span class="label">Board</span>
+          <div class="swatches" id="board-styles"></div>
+        </section>
+        <section class="set-section">
+          <span class="label">Stones</span>
+          <div class="swatches" id="stone-styles"></div>
+        </section>
+
+        <section class="set-section">
+          <span class="label">Stone sound</span>
+          <div class="row">
+            <button id="sound-toggle" class="toggle" data-nav></button>
+            <button id="snd-test" data-nav>&#x25B6; Test</button>
+            <button id="snd-reset" data-nav>Reset</button>
+          </div>
+          <div id="sound-sliders" class="sliders"></div>
+        </section>
+
+        <section class="set-section">
+          <span class="label">About</span>
+          <p class="note">Go Pocket plays Go against KataGo, entirely on this device. KataGo runs in the browser through the open-source engine from <b>web-katrain</b> (MIT licence) and TensorFlow.js. KataGo and its networks are by lightvector and contributors.</p>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Pause menu -->
+  <div id="menu" class="overlay" hidden>
+    <div class="menu-box">
+      <h2>Menu</h2>
+      <button id="m-resume" class="primary" data-nav>Resume</button>
+      <button id="m-pass" data-nav>Pass</button>
+      <button id="m-undo" data-nav>Undo</button>
+      <button id="m-resign" data-nav>Resign</button>
+      <button id="m-new" data-nav>New game</button>
+      <button id="m-settings" data-nav>Settings</button>
+    </div>
+  </div>
+
+  <!-- Download progress -->
+  <div id="download" class="overlay" hidden>
+    <div class="menu-box">
+      <h2 id="dl-title">Downloading</h2>
+      <p id="dl-text" class="note"></p>
+      <progress id="dl-bar" max="1" value="0"></progress>
+      <button id="dl-cancel" data-nav>Cancel</button>
+    </div>
+  </div>
+
+  <!-- Confirm dialog (controller-friendly replacement for window.confirm) -->
+  <div id="confirm" class="overlay" hidden>
+    <div class="menu-box">
+      <p id="confirm-text"></p>
+      <div class="row">
+        <button id="confirm-yes" class="primary grow" data-nav>Yes</button>
+        <button id="confirm-no" class="grow" data-nav>No</button>
+      </div>
+    </div>
+  </div>
+
+  <p id="toast" class="toast" role="alert" hidden></p>
+
+  <script type="module" src="/src/client/main.ts"></script>
+</body>
+</html>
