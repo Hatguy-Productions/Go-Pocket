@@ -27,7 +27,8 @@ export const NETWORKS: Record<NetworkId, NetworkInfo> = {
     id: "human",
     name: "Human-style network",
     purpose: "Needed for the 20 kyu to 9 dan levels. Plays like people of the chosen rank.",
-    url: "https://github.com/lightvector/KataGo/releases/download/v1.15.0/b18c384nbt-humanv0.bin.gz",
+    // Copied onto the app's own site by the build (see .github/workflows/deploy.yml).
+    url: "models/human.bin.gz",
     sizeMB: 99,
     bundled: false,
   },
@@ -35,7 +36,7 @@ export const NETWORKS: Record<NetworkId, NetworkInfo> = {
     id: "strong",
     name: "Full-strength network",
     purpose: "Optional. Needed only for the Full strength level.",
-    url: "https://media.katagotraining.org/uploaded/networks/models/kata1/kata1-b18c384nbt-s9996604416-d4316597426.bin.gz",
+    url: "models/strong.bin.gz",
     sizeMB: 96,
     bundled: false,
   },
@@ -54,7 +55,7 @@ export async function isDownloaded(id: NetworkId): Promise<boolean> {
   const n = NETWORKS[id];
   if (n.bundled) return true;
   const c = await cache();
-  return !!(c && (await c.match(n.url)));
+  return !!(c && (await c.match(absolute(n.url))));
 }
 
 /** Ask the browser not to clear our storage when space runs low. */
@@ -71,7 +72,8 @@ export async function downloadNetwork(
   const c = await cache();
   if (!c) throw new Error("This browser can't store files offline (Cache Storage unavailable).");
   await requestPersistentStorage();
-  const res = await fetch(n.url, { signal, mode: "cors" });
+  const res = await fetch(absolute(n.url), { signal, cache: "no-store" });
+  if (res.status === 404) throw new Error("This network isn't on the app's site. Re-run the GitHub build, then try again");
   if (!res.ok || !res.body) throw new Error(`Download failed (${res.status} ${res.statusText})`);
   const total = Number(res.headers.get("content-length")) || n.sizeMB * 1024 * 1024;
   const reader = res.body.getReader();
@@ -86,14 +88,14 @@ export async function downloadNetwork(
   }
   const blob = new Blob(chunks as BlobPart[], { type: "application/octet-stream" });
   if (blob.size < 1024 * 1024) throw new Error("The download was too small to be a KataGo network.");
-  await c.put(n.url, new Response(blob, { headers: { "content-type": "application/octet-stream", "content-length": String(blob.size) } }));
+  await c.put(absolute(n.url), new Response(blob, { headers: { "content-type": "application/octet-stream", "content-length": String(blob.size) } }));
 }
 
 export async function deleteNetwork(id: NetworkId) {
   const n = NETWORKS[id];
   if (n.bundled) return;
   const c = await cache();
-  await c?.delete(n.url);
+  await c?.delete(absolute(n.url));
   const u = blobUrls.get(id);
   if (u) { URL.revokeObjectURL(u); blobUrls.delete(id); }
 }
@@ -105,7 +107,7 @@ export async function networkUrl(id: NetworkId): Promise<string | null> {
   const existing = blobUrls.get(id);
   if (existing) return existing;
   const c = await cache();
-  const hit = await c?.match(n.url);
+  const hit = await c?.match(absolute(n.url));
   if (!hit) return null;
   const url = URL.createObjectURL(await hit.blob());
   blobUrls.set(id, url);
