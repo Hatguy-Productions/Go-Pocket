@@ -91,3 +91,35 @@ export function reviewMove(moves: Move[], turns: TurnAnalysis[], k: number): Mov
   }
   return { k, color: m.color, move, loss: Math.round(loss * 10) / 10, verdict: verdictFor(loss, wasTop), best, easier };
 }
+
+export interface PlayerAccuracy {
+  /** 0-100. 100 = every move matched KataGo's choice in value. */
+  accuracy: number;
+  /** Average points lost per move. */
+  avgLoss: number;
+  /** Moves counted (only those with analysis on both sides). */
+  moves: number;
+  counts: Record<Verdict, number>;
+}
+
+/**
+ * Accuracy for one player: 100 × 0.75^(average points lost per move). Losing nothing
+ * gives 100%, an average of 1 point per move about 75%, 3 points about 42%.
+ * Moves after both players passed and forced passes aren't special-cased: a pass that
+ * loses nothing simply counts as a perfect move.
+ */
+export function accuracyFor(moves: Move[], turns: (TurnAnalysis | null)[], color: Color): PlayerAccuracy | null {
+  const counts: Record<Verdict, number> = { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
+  let total = 0, n = 0;
+  for (let k = 1; k <= moves.length; k++) {
+    if (moves[k - 1].color !== color || !turns[k - 1] || !turns[k]) continue;
+    const r = reviewMove(moves, turns as TurnAnalysis[], k);
+    if (!r) continue;
+    total += r.loss;
+    n++;
+    counts[r.verdict]++;
+  }
+  if (!n) return null;
+  const avgLoss = total / n;
+  return { accuracy: Math.round(100 * Math.pow(0.75, avgLoss)), avgLoss: Math.round(avgLoss * 10) / 10, moves: n, counts };
+}
