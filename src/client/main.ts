@@ -4,7 +4,7 @@ import {
   normalizeSettings, GameResult, ScoreResult, Rules, coordName,
 } from "../shared/go.js";
 import {
-  playStone, unlockAudio, isMuted, setMuted,
+  playStone as playStoneSound, unlockAudio, isMuted, setMuted,
   getSoundSettings, setSoundSettings, resetSoundSettings, SoundSettings, DEFAULT_SOUND,
 } from "./sound.js";
 import { BOARD_STYLES, STONE_STYLES, getStyle, setStyle, applyStyle, stoneDefs, drawStone } from "./styles.js";
@@ -14,6 +14,9 @@ import { startInput, PadButton, getSwapAB, setSwapAB, padBackJustPressed } from 
 import { TurnAnalysis, MoveReview, Candidate, Point, VERDICT_LABEL, reviewMove, accuracyFor } from "../shared/review.js";
 import * as matches from "./history.js";
 import type { HistoryGame } from "./history.js";
+import { Puzzle, makePuzzles, schedule, samePoint, PUZZLE_TOLERANCE } from "../shared/puzzles.js";
+import { LESSONS, parseBoard, judge, Parsed, Outcome } from "./lessons.js";
+import { rumble, getRumble, setRumble, rumbleSupport, RumbleLevel } from "./rumble.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -45,7 +48,7 @@ interface Prefs { level: string; size: number; color: "black" | "white" | "rando
 let session: Session | null = store.get<Session>("pocket.game");
 let game = new Game({ size: (session?.settings.size ?? 19) as 9 | 13 | 19 });
 let prefs: Prefs = { level: DEFAULT_LEVEL, size: 19, color: "black", handicap: 0, rules: "chinese", komi: null, ...(store.get<Prefs>("pocket.prefs") || {}) };
-type View = "home" | "game" | "settings" | "review" | "history";
+type View = "home" | "game" | "settings" | "review" | "history" | "puzzles" | "lessons";
 let view: View = "home";
 let settingsReturn: View = "home";
 let engine: AiEngine = new SimpleEngine("Starting…");
@@ -96,7 +99,7 @@ function confirmBox(text: string): Promise<boolean> {
 let overlayStack: string[] = [];
 function show(v: View) {
   view = v;
-  for (const id of ["home", "game", "settings", "review", "history"]) $(id).hidden = id !== v;
+  for (const id of ["home", "game", "settings", "review", "history", "puzzles", "lessons"]) $(id).hidden = id !== v;
   render();
   if (usingPad) focusFirst($(v));
 }
@@ -111,6 +114,12 @@ function closeOverlay(id: string) {
 }
 const topOverlay = () => overlayStack[overlayStack.length - 1] || null;
 
+/** Stone click, plus a rumble (stronger when stones are captured). */
+function playStone(captured = 0) {
+  playStoneSound(captured);
+  rumble(captured ? "capture" : "stone");
+}
+
 // ---------- Board ----------
 const boardEl = $("board");
 
@@ -122,7 +131,8 @@ function starPoints(n: number): [number, number][] {
 }
 
 function renderBoard() {
-  const g = view === "review" && review ? review.view : view === "history" && historyPreview ? historyPreview : game;
+  const practiceView = (view === "puzzles" || view === "lessons") && !!practice;
+  const g = view === "review" && review ? review.view : view === "history" && historyPreview ? historyPreview : practiceView ? practice!.game : game;
   const n = g.size;
   // Without coordinates the margin shrinks to just past the edge stones, so the
   // grid and stones get bigger.
@@ -165,6 +175,7 @@ function renderBoard() {
     }
   }
   if (view === "review" && review) drawReviewOverlay(root, g);
+  if (practiceView) practice!.overlay?.(root, g);
   const last = g.moves[g.moves.length - 1];
   if (last && last.type === "play" && g.at(last.x, last.y) !== EMPTY && !(view === "review" && review?.showPv)) {
     svg("circle", { cx: last.x, cy: last.y, r: 0.22, class: "b-last", stroke: g.at(last.x, last.y) === BLACK ? "#fff" : "#000" }, root);
@@ -173,6 +184,16 @@ function renderBoard() {
   const target = usingPad ? cursor : hover;
   if (inGame && target && canPlayAt(target[0], target[1])) {
     svg("circle", { cx: target[0], cy: target[1], r: 0.45, class: "b-ghost", fill: g.toMove === BLACK ? "#000" : "#fff" }, root);
+  }
+  if (practiceView && practice!.active && !topOverlay()) {
+    const pc = practice!;
+    if (target && g.isLegal(target[0], target[1], pc.color)) {
+      svg("circle", { cx: target[0], cy: target[1], r: 0.45, class: "b-ghost", fill: pc.color === BLACK ? "#000" : "#fff" }, root);
+    }
+    if (usingPad) {
+      const [cx, cy] = cursor;
+      svg("rect", { x: cx - 0.5, y: cy - 0.5, width: 1, height: 1, rx: 0.15, class: `b-cursor${g.isLegal(cx, cy, pc.color) ? "" : " b-cursor-bad"}` }, root);
+    }
   }
   if (inGame && usingPad && !topOverlay() && session!.phase !== "over") {
     const [cx, cy] = cursor;
@@ -205,6 +226,7 @@ const myTurn = () => !!session && session.phase === "playing" && !thinking && ga
 function canPlayAt(x: number, y: number) { return myTurn() && game.isLegal(x, y); }
 
 function onPoint(x: number, y: number) {
+  if ((view === "puzzles" || view === "lessons") && practice?.active && !topOverlay()) return practice.onPoint(x, y);
   if (!session || view !== "game" || topOverlay()) return;
   if (session.phase === "scoring") {
     if (game.at(x, y) === EMPTY) return;
@@ -347,6 +369,7 @@ function resumePlay() {
 /** Save a finished game to Match history. */
 function finishGame(s: Session) {
   saveSession();
+  if (s.result) rumble(s.result.winner === other(s.aiColor) ? "win" : "lose");
   void saveToHistory(s);
 }
 
@@ -407,6 +430,8 @@ function render() {
   renderBoard();
   if (view === "review") return renderReview();
   if (view === "history") return;
+  if (view === "puzzles") return renderPuzzles();
+  if (view === "lessons") return renderLessons();
   if (view === "home") renderHome();
   else if (view === "game") renderGame();
   else if (view === "settings") renderSettings();
@@ -434,6 +459,10 @@ const CYCLERS: Record<string, () => CyclerDef> = {
   rules: () => ({
     label: "Rules", values: [{ v: "chinese", label: "Chinese (area)" }, { v: "japanese", label: "Japanese (territory)" }],
     get: () => prefs.rules, set: (v) => { prefs.rules = v as Rules; prefs.komi = null; },
+  }),
+  rumble: () => ({
+    label: "Rumble", values: [{ v: 0, label: "Off" }, { v: 1, label: "Light" }, { v: 2, label: "Medium" }, { v: 3, label: "Strong" }],
+    get: () => getRumble(), set: (v) => { setRumble(Number(v) as RumbleLevel); rumble("test"); },
   }),
   keep: () => ({
     label: "Games kept", values: KEEP_OPTIONS.map((v) => ({ v, label: `${v} newest` })),
@@ -610,6 +639,10 @@ function openSettings() {
 function renderSettings() {
   renderHistoryStorage();
   renderCyclers();
+  const sup = rumbleSupport();
+  $("rumble-note").textContent = sup === "controller" ? "Uses the controller's rumble motors."
+    : sup === "device" ? "Uses the device's vibration motor. If you feel nothing, check that vibration is on in Android's settings."
+    : "This device doesn't let apps use vibration, so rumble won't do anything here.";
   // Engine and networks
   const st = engine.status();
   $("engine-status").textContent = st.message;
@@ -893,7 +926,10 @@ function saveReviewProgress(r: ReviewState) {
   const complete = r.turns.every(Boolean);
   const a = complete ? reviewAccuracy(r) : null;
   const acc = a && a.you && a.cpu ? { you: a.you.accuracy, cpu: a.cpu.accuracy } : null;
-  void matches.saveReview(r.id, r.turns, acc).catch((e) => console.warn("Couldn't save review:", e));
+  const id = r.id;
+  void matches.saveReview(id, r.turns, acc)
+    .then(() => complete ? makePuzzlesFor(id, r.settings, r.moves, r.turns, r.focus) : undefined)
+    .catch((e) => console.warn("Couldn't save review:", e));
 }
 
 async function runReview() {
@@ -1236,6 +1272,21 @@ function onPad(b: PadButton, repeat: boolean) {
     return;
   }
 
+  // Puzzles and lessons: while a move is expected, the D-pad moves the board cursor.
+  if (!overlay && (view === "puzzles" || view === "lessons") && practice?.active) {
+    const n = practice.game.size;
+    const [x, y] = cursor;
+    if (b === "up") cursor = [x, Math.max(0, y - 1)];
+    else if (b === "down") cursor = [x, Math.min(n - 1, y + 1)];
+    else if (b === "left") cursor = [Math.max(0, x - 1), y];
+    else if (b === "right") cursor = [Math.min(n - 1, x + 1), y];
+    else if (b === "a") return practice.onPoint(x, y);
+    else if (b === "b") return goBack();
+    else if (b === "x") return practice.onX?.();
+    if (b === "up" || b === "down" || b === "left" || b === "right") renderBoard();
+    return;
+  }
+
   // In a game with no menu open, the D-pad moves the board cursor.
   if (!overlay && view === "game" && session && (session.phase === "playing" || session.phase === "scoring")) {
     const n = game.size;
@@ -1290,6 +1341,8 @@ function goBack() {
   if (view === "settings") return closeSettings();
   if (view === "review") return closeReview();
   if (view === "history") return show("home");
+  if (view === "puzzles") return puzzlesBack();
+  if (view === "lessons") return lessonsBack();
   if (view === "game" && session?.phase === "over") return show("home");
 }
 
@@ -1309,7 +1362,7 @@ history.pushState({ pocket: true }, "");
 window.addEventListener("popstate", () => {
   history.pushState({ pocket: true }, "");
   if (padBackJustPressed()) return; // the controller's B already handled this
-  if (topOverlay() || view === "settings" || view === "review" || view === "history" || (view === "game" && session?.phase === "over")) goBack();
+  if (topOverlay() || view === "settings" || view === "review" || view === "history" || view === "puzzles" || view === "lessons" || (view === "game" && session?.phase === "over")) goBack();
   else if (view === "game") openMenu();
 });
 
@@ -1318,9 +1371,26 @@ $("continue").onclick = continueGame;
 $("start").onclick = () => startGame();
 $("open-settings").onclick = openSettings;
 $("open-history").onclick = () => openHistory();
+$("open-puzzles").onclick = () => void openPuzzles();
+$("open-lessons").onclick = () => openLessons();
+$("pz-back").onclick = () => puzzlesBack();
+$("ls-back").onclick = () => lessonsBack();
+$("pz-start").onclick = () => startPuzzles(pz.due);
+$("pz-early").onclick = () => startPuzzles(pz.upcoming);
+$("pz-retry").onclick = () => {
+  pz.state = "solving"; pz.myMove = null; pz.result = null;
+  if (practice) practice.active = true;
+  renderPuzzles();
+};
+$("pz-show").onclick = () => revealPuzzle();
+$("pz-pv").onclick = () => { pz.showPv = !pz.showPv; renderPuzzles(); };
+$("pz-next").onclick = () => { pz.index++; loadPuzzle(); };
+$("ls-next").onclick = () => lessonNext();
+$("ls-retry").onclick = () => loadStep();
+$("rumble-test").onclick = () => rumble("test");
 $("history-back").onclick = () => show("home");
 $("hist-clear").onclick = async () => {
-  if (!(await confirmBox("Delete every saved game and review?"))) return;
+  if (!(await confirmBox("Delete every saved game and review? Puzzles made from them are deleted too."))) return;
   await matches.deleteAll().catch(() => undefined);
   if (session) session.historyId = undefined;
   renderHistoryStorage();
@@ -1463,3 +1533,412 @@ async function renderHistoryStorage() {
     ? `${games.length} game${games.length === 1 ? "" : "s"} saved, using about ${fmtBytes(bytes)}. A reviewed 19×19 game takes about 150 KB; one without a review about 1 KB.`
     : "No games saved yet. A reviewed 19×19 game takes about 150 KB; one without a review about 1 KB.";
 }
+
+// ---------- Puzzles and lessons: shared board ----------
+interface Practice {
+  game: Game;
+  color: Color;
+  /** True while a move on the board is expected. */
+  active: boolean;
+  onPoint: (x: number, y: number) => void;
+  onX?: () => void;
+  overlay?: (root: Element, g: Game) => void;
+}
+let practice: Practice | null = null;
+
+function centerCursor(n: number) { cursor = [Math.floor(n / 2), Math.floor(n / 2)]; }
+function padHint(id: string, text: string) { $(id).textContent = usingPad ? text : ""; }
+
+// ---------- Puzzles ----------
+type PzState = "summary" | "solving" | "checking" | "right" | "wrong" | "shown";
+const pz = {
+  state: "summary" as PzState,
+  all: [] as Puzzle[],
+  due: [] as Puzzle[],
+  upcoming: [] as Puzzle[],
+  queue: [] as Puzzle[],
+  index: 0,
+  firstTry: true,
+  firstTryRight: 0,
+  finished: false,
+  making: 0,
+  myMove: null as [number, number] | null,
+  result: null as { correct: boolean; loss: number | null; listed: boolean } | null,
+  showPv: false,
+};
+
+async function makePuzzlesFor(id: string, settings: GameSettings, moves: Move[], turns: (TurnAnalysis | null)[], color: Color) {
+  const g = await matches.getGame(id);
+  if (!g || g.puzzles !== undefined) return;
+  const list = makePuzzles({ id, date: g.date, settings, moves }, turns, color, matches.encodeMoves);
+  await matches.addPuzzles(id, list);
+  if (list.length) toast(`${list.length} new puzzle${list.length === 1 ? "" : "s"} from this game. Find them under Puzzles.`, 4000);
+  void refreshPuzzleCount();
+}
+
+/** Make puzzles for games reviewed before puzzles existed. */
+async function backfillPuzzles() {
+  const games = (await matches.listGames()).filter((g) => g.accuracy && g.puzzles === undefined);
+  pz.making = games.length;
+  for (const g of games) {
+    try {
+      const turns = await matches.loadReview(g.id);
+      if (!turns || !turns.every(Boolean)) continue;
+      const list = makePuzzles({ id: g.id, date: g.date, settings: g.settings, moves: matches.decodeMoves(g.moves) }, turns, other(g.aiColor), matches.encodeMoves);
+      await matches.addPuzzles(g.id, list);
+    } catch (e) { console.warn("Couldn't make puzzles:", e); }
+    pz.making--;
+  }
+  pz.making = 0;
+}
+
+async function loadPuzzleLists() {
+  try { pz.all = await matches.listPuzzles(); } catch { pz.all = []; }
+  const now = Date.now();
+  const live = pz.all.filter((p) => !p.mastered);
+  pz.due = live.filter((p) => p.due <= now).sort((a, b) => a.due - b.due || a.gameDate - b.gameDate);
+  pz.upcoming = live.filter((p) => p.due > now).sort((a, b) => a.due - b.due);
+}
+
+async function refreshPuzzleCount() {
+  await loadPuzzleLists();
+  const c = $("puzzle-count");
+  c.hidden = !pz.due.length;
+  c.textContent = String(pz.due.length);
+}
+
+async function openPuzzles() {
+  pz.state = "summary";
+  pz.finished = false;
+  practice = { game: new Game({ size: 9 }), color: BLACK, active: false, onPoint: () => undefined };
+  show("puzzles");
+  await backfillPuzzles().catch(() => undefined);
+  await refreshPuzzleCount();
+  if (view === "puzzles") { renderPuzzles(); if (usingPad) focusFirst($("puzzles"), pz.due.length ? "#pz-start" : "#pz-early"); }
+}
+
+function puzzlesBack() {
+  if (pz.state !== "summary") {
+    pz.state = "summary";
+    practice = { game: new Game({ size: 9 }), color: BLACK, active: false, onPoint: () => undefined };
+    void refreshPuzzleCount().then(() => { renderPuzzles(); if (usingPad) focusFirst($("puzzles")); });
+    return renderPuzzles();
+  }
+  practice = null;
+  show("home");
+}
+
+function startPuzzles(list: Puzzle[]) {
+  if (!list.length) return;
+  pz.queue = list.slice(0, 10);
+  pz.index = 0;
+  pz.firstTryRight = 0;
+  loadPuzzle();
+}
+
+const currentPuzzle = () => pz.queue[pz.index] || null;
+
+function loadPuzzle() {
+  const p = currentPuzzle();
+  if (!p) {
+    pz.state = "summary";
+    pz.finished = true;
+    practice = { game: new Game({ size: 9 }), color: BLACK, active: false, onPoint: () => undefined };
+    void refreshPuzzleCount().then(() => { if (view === "puzzles") { renderPuzzles(); if (usingPad) focusFirst($("puzzles")); } });
+    return renderPuzzles();
+  }
+  pz.state = "solving";
+  pz.firstTry = true;
+  pz.myMove = null;
+  pz.result = null;
+  pz.showPv = false;
+  const g = new Game(p.settings, matches.decodeMoves(p.moves));
+  practice = { game: g, color: p.color, active: true, onPoint: puzzlePoint, onX: revealPuzzle, overlay: drawPuzzleOverlay };
+  centerCursor(g.size);
+  renderPuzzles();
+}
+
+async function puzzlePoint(x: number, y: number) {
+  const p = currentPuzzle();
+  if (!p || pz.state !== "solving" || !practice) return;
+  const r = practice.game.tryPlay(x, y, p.color);
+  if (!r.ok) return toast(r.error);
+  pz.myMove = [x, y];
+  playStone(r.captured.length);
+  const listed = p.answers.some((a) => samePoint(a, [x, y]));
+  let correct = listed, loss: number | null = listed ? null : null;
+  if (!listed && engine.kind === "katago") {
+    // Not one of KataGo's top moves from the review: ask KataGo about it now.
+    pz.state = "checking";
+    practice.active = false;
+    renderPuzzles();
+    try {
+      const after = new Game(p.settings, [...matches.decodeMoves(p.moves), { color: p.color, type: "play", x, y }]);
+      const t = await engine.analyze(after, null);
+      if (currentPuzzle() !== p) return;
+      const sign = p.color === BLACK ? 1 : -1;
+      loss = Math.max(0, Math.round((p.bestLead - t.scoreLead) * sign * 10) / 10);
+      correct = loss <= PUZZLE_TOLERANCE;
+    } catch (e) {
+      if (currentPuzzle() !== p) return;
+      toast(`Couldn't check that move (${(e as Error).message}).`);
+      pz.state = "solving"; pz.myMove = null; practice.active = true;
+      return renderPuzzles();
+    }
+  }
+  pz.result = { correct, loss, listed };
+  pz.state = correct ? "right" : "wrong";
+  practice.active = false;
+  rumble(correct ? "right" : "wrong");
+  if (pz.firstTry) {
+    pz.firstTry = false;
+    if (correct) pz.firstTryRight++;
+    void matches.savePuzzle(schedule(p, correct)).catch(() => undefined);
+  }
+  renderPuzzles();
+}
+
+function revealPuzzle() {
+  const p = currentPuzzle();
+  if (!p || pz.state === "summary" || pz.state === "checking") return;
+  if (pz.firstTry) { pz.firstTry = false; void matches.savePuzzle(schedule(p, false)).catch(() => undefined); }
+  pz.state = "shown";
+  pz.myMove = null;
+  if (practice) practice.active = false;
+  renderPuzzles();
+}
+
+function drawPuzzleOverlay(root: Element, bg: Game) {
+  const p = currentPuzzle();
+  if (!p || pz.state === "summary") return;
+  // Where the mistake was played.
+  if (p.played && bg.at(p.played[0], p.played[1]) === EMPTY && !(pz.myMove && samePoint(pz.myMove, p.played))) {
+    svg("circle", { cx: p.played[0], cy: p.played[1], r: 0.3, class: "o-played", fill: "none" }, root);
+    svg("line", { x1: p.played[0] - 0.17, y1: p.played[1] - 0.17, x2: p.played[0] + 0.17, y2: p.played[1] + 0.17, class: "o-played" }, root);
+  }
+  if (pz.myMove && !pz.showPv) drawStone(root, pz.myMove[0], pz.myMove[1], p.color === BLACK);
+  const reveal = pz.state === "right" || pz.state === "shown";
+  if (reveal && pz.showPv) {
+    let color = p.color;
+    p.bestPv.forEach((pt, i) => {
+      if (pt && bg.at(pt[0], pt[1]) === EMPTY) {
+        svg("circle", { cx: pt[0], cy: pt[1], r: 0.45, fill: color === BLACK ? "#111" : "#f5f5f5", stroke: "#666", "stroke-width": 0.02, opacity: 0.85 }, root);
+        svg("text", { x: pt[0], y: pt[1], class: "o-pv-num", fill: color === BLACK ? "#fff" : "#111" }, root).textContent = String(i + 1);
+      }
+      color = other(color);
+    });
+  } else if (reveal && p.best && !(pz.myMove && samePoint(pz.myMove, p.best))) {
+    const [x, y] = p.best;
+    svg("circle", { cx: x, cy: y, r: 0.36, class: "o-suggest o-suggest-a" }, root);
+    svg("text", { x, y, class: "o-label", fill: "#2c6fbb" }, root).textContent = "A";
+  }
+}
+
+function whenText(t: number) {
+  const hours = Math.round((t - Date.now()) / 3600000);
+  if (hours <= 1) return "within the hour";
+  if (hours < 24) return `in about ${hours} hours`;
+  const days = Math.round(hours / 24);
+  return days === 1 ? "tomorrow" : `in ${days} days`;
+}
+
+function renderPuzzles() {
+  renderBoard();
+  const summary = pz.state === "summary";
+  $("pz-summary").hidden = !summary;
+  $("pz-play").hidden = summary;
+  if (summary) {
+    const lines: string[] = [];
+    if (pz.finished && pz.queue.length) lines.push(`<b>Done!</b> You got ${pz.firstTryRight} of ${pz.queue.length} right on the first try.`);
+    const total = pz.all.length, mastered = pz.all.filter((p) => p.mastered).length;
+    if (!total) {
+      lines.push("Puzzles come from your own games. Review a finished game, and every move where you lost 5 or more points becomes a puzzle: the position before your mistake, where you look for a better move.");
+      if (pz.making) lines.push("Making puzzles from your reviewed games…");
+    } else {
+      if (pz.due.length) lines.push(`<b>${pz.due.length} puzzle${pz.due.length === 1 ? "" : "s"} ready.</b> Each is a position from your games where you made a mistake. Find a better move.`);
+      else lines.push(`No puzzles due right now.${pz.upcoming.length ? ` The next one is ready ${whenText(pz.upcoming[0].due)}.` : ""}`);
+      lines.push(`<span class="note">${total} puzzle${total === 1 ? "" : "s"} · ${mastered} mastered. Get one right on the first try 4 times in a row (they come back after a few days, then longer) to master it.</span>`);
+    }
+    $("pz-summary-text").innerHTML = lines.map((l) => `<p>${l}</p>`).join("");
+    const start = $<HTMLButtonElement>("pz-start");
+    start.hidden = !pz.due.length;
+    start.textContent = `Start (${Math.min(10, pz.due.length)})`;
+    $("pz-early").hidden = !pz.upcoming.length || !!pz.due.length;
+    return;
+  }
+  const p = currentPuzzle()!;
+  const n = p.settings.size;
+  const pt = (q: [number, number] | null) => (q ? coordName(q[0], q[1], n) : "pass");
+  $("pz-progress").textContent = `Puzzle ${pz.index + 1} of ${pz.queue.length}`;
+  $("pz-prompt").textContent = `${colorName(p.color)} to play`;
+  const when = new Date(p.gameDate).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  $("pz-context").innerHTML = `From your ${n}×${n} game on ${when}, move ${p.k}. You played <b>${pt(p.played)}</b> (red mark) and lost about ${p.loss} points. Find something better.`;
+  const fb = $("pz-feedback");
+  const res = pz.result;
+  fb.className = "pz-feedback";
+  fb.hidden = pz.state === "solving";
+  if (pz.state === "checking") fb.textContent = "Asking KataGo about that move…";
+  else if (pz.state === "right" && res) {
+    fb.classList.add("right");
+    const isBest = pz.myMove && samePoint(pz.myMove, p.best);
+    fb.innerHTML = `<b>Correct!</b> ${pt(pz.myMove)} ${isBest ? "is KataGo's top choice." : `works well${res.loss ? ` (only ${res.loss} points behind the best move)` : ""}. KataGo's top choice was <span class="mk a">A</span> ${pt(p.best)}.`}`;
+  } else if (pz.state === "wrong" && res) {
+    fb.classList.add("wrong");
+    fb.innerHTML = `<b>Not quite.</b> ${res.loss !== null ? `That loses about ${res.loss} points compared with the best move.` : engine.kind === "katago" ? "That isn't one of the good moves here." : "That isn't one of KataGo's top moves here (KataGo isn't running, so other moves can't be checked)."} Try again, or show the answer.`;
+  } else if (pz.state === "shown") {
+    fb.innerHTML = `The best move was <span class="mk a">A</span> <b>${pt(p.best)}</b>. This puzzle comes back tomorrow.`;
+  }
+  const reveal = pz.state === "right" || pz.state === "shown";
+  $("pz-retry").hidden = pz.state !== "wrong";
+  $("pz-show").hidden = !(pz.state === "wrong" || pz.state === "solving");
+  $("pz-pv").hidden = !reveal || !p.bestPv.length;
+  $("pz-pv").textContent = pz.showPv ? "Hide KataGo's idea" : "Show KataGo's idea";
+  $("pz-next").hidden = !reveal;
+  $("pz-next").textContent = pz.index + 1 < pz.queue.length ? "Next puzzle" : "Finish";
+  padHint("pz-hints", pz.state === "solving" ? "D-pad move · A play · X show answer · B back" : "D-pad choose · A press · B back");
+  if (usingPad && pz.state !== "solving" && pz.state !== "checking" && !navItems($("puzzles")).includes(document.activeElement as HTMLElement)) {
+    focusFirst($("puzzles"), pz.state === "wrong" ? "#pz-retry" : "#pz-next");
+  }
+}
+
+// ---------- Lessons ----------
+const ls = {
+  lesson: -1,
+  step: 0,
+  parsed: null as Parsed | null,
+  status: "task" as "task" | "done" | "wrong" | "info",
+  message: "",
+};
+let lessonsDone: Record<string, boolean> = store.get<Record<string, boolean>>("pocket.lessons") ?? {};
+
+function openLessons() {
+  ls.lesson = -1;
+  practice = { game: new Game({ size: 9 }), color: BLACK, active: false, onPoint: () => undefined };
+  show("lessons");
+  if (usingPad) focusLessonList();
+}
+
+function focusLessonList() {
+  // The first lesson not yet done.
+  const next = LESSONS.find((l) => !lessonsDone[l.id]) ?? LESSONS[0];
+  focusFirst($("lessons"), `#ls-list button[data-lesson="${next.id}"]`);
+}
+
+function lessonsBack() {
+  if (ls.lesson >= 0) {
+    ls.lesson = -1;
+    practice = { game: new Game({ size: 9 }), color: BLACK, active: false, onPoint: () => undefined };
+    renderLessons();
+    if (usingPad) focusLessonList();
+    return;
+  }
+  practice = null;
+  show("home");
+}
+
+function openLesson(i: number) {
+  ls.lesson = i;
+  ls.step = 0;
+  loadStep();
+}
+
+function loadStep() {
+  const step = LESSONS[ls.lesson].steps[ls.step];
+  ls.parsed = parseBoard(step.board);
+  ls.status = step.goal.kind === "info" ? "info" : "task";
+  ls.message = "";
+  practice = {
+    game: ls.parsed.game, color: BLACK, active: ls.status === "task",
+    onPoint: lessonPoint, onX: loadStep, overlay: drawLessonOverlay,
+  };
+  centerCursor(9);
+  renderLessons();
+  if (usingPad && ls.status === "info") focusFirst($("lessons"), "#ls-next");
+}
+
+function lessonPoint(x: number, y: number) {
+  if (ls.status !== "task" || !ls.parsed || !practice) return;
+  const step = LESSONS[ls.lesson].steps[ls.step];
+  const o: Outcome = judge(step, ls.parsed, practice.game, x, y);
+  if (o.status === "illegal") return toast(o.error);
+  if (step.goal.kind !== "illegal") playStone(o.captured);
+  if (o.reply) setTimeout(() => playStone(o.replyCaptured ?? 0), 350);
+  if (o.status === "done") {
+    ls.status = "done";
+    ls.message = step.success ?? "Well done!";
+    practice.active = false;
+    setTimeout(() => rumble("right"), o.reply ? 500 : 120);
+  } else if (o.status === "wrong") {
+    ls.status = "wrong";
+    ls.message = o.message;
+    practice.active = false;
+    setTimeout(() => rumble("wrong"), o.reply ? 500 : 120);
+  }
+  renderLessons();
+  if (usingPad && ls.status !== "task") focusFirst($("lessons"), ls.status === "wrong" ? "#ls-retry" : "#ls-next");
+}
+
+function lessonNext() {
+  const lesson = LESSONS[ls.lesson];
+  if (ls.step + 1 < lesson.steps.length) { ls.step++; return loadStep(); }
+  lessonsDone[lesson.id] = true;
+  store.set("pocket.lessons", lessonsDone);
+  if (ls.lesson + 1 < LESSONS.length) { toast(`Lesson complete: ${lesson.title.replace(/^\d+\.\s*/, "")}`); return openLesson(ls.lesson + 1); }
+  toast("You've finished all the lessons! Try a 9×9 game against the computer.", 5000);
+  lessonsBack();
+}
+
+function drawLessonOverlay(root: Element, g: Game) {
+  if (!ls.parsed) return;
+  for (const [x, y] of ls.parsed.marks) {
+    if (g.at(x, y) !== EMPTY) continue;
+    svg("polygon", { points: `${x},${y - 0.26} ${x + 0.24},${y + 0.16} ${x - 0.24},${y + 0.16}`, class: "o-mark" }, root);
+  }
+}
+
+function renderLessons() {
+  renderBoard();
+  const listMode = ls.lesson < 0;
+  $("ls-list").hidden = !listMode;
+  $("ls-summary").hidden = !listMode;
+  $("ls-step").hidden = listMode;
+  if (listMode) {
+    const list = $("ls-list");
+    if (!list.childElementCount) {
+      LESSONS.forEach((l, i) => {
+        const b = document.createElement("button");
+        b.className = "hist-item";
+        b.dataset.nav = "";
+        b.dataset.lesson = l.id;
+        b.onclick = () => openLesson(i);
+        list.appendChild(b);
+      });
+    }
+    for (const b of list.querySelectorAll<HTMLButtonElement>("button")) {
+      const l = LESSONS.find((x) => x.id === b.dataset.lesson)!;
+      b.innerHTML = `<span class="h-top"><span class="h-res">${l.title}</span><span class="h-date">${lessonsDone[l.id] ? "✓ Done" : `${l.steps.length} step${l.steps.length === 1 ? "" : "s"}`}</span></span><span class="h-sub">${l.blurb}</span>`;
+    }
+    const doneCount = LESSONS.filter((l) => lessonsDone[l.id]).length;
+    $("ls-summary").textContent = doneCount ? `${doneCount} of ${LESSONS.length} lessons done.` : "Start with lesson 1. Each lesson takes a minute or two.";
+    padHint("ls-hints", "D-pad choose · A open · B back");
+    return;
+  }
+  const lesson = LESSONS[ls.lesson];
+  const step = lesson.steps[ls.step];
+  $("ls-title").textContent = lesson.title;
+  $("ls-progress").textContent = `Step ${ls.step + 1} of ${lesson.steps.length}`;
+  $("ls-text").textContent = step.text;
+  const fb = $("ls-feedback");
+  fb.hidden = !(ls.status === "done" || ls.status === "wrong");
+  fb.className = `pz-feedback ${ls.status === "done" ? "right" : ls.status === "wrong" ? "wrong" : ""}`;
+  fb.innerHTML = ls.status === "done" ? `<b>Yes!</b> ${ls.message}` : ls.status === "wrong" ? `<b>Not quite.</b> ${ls.message}` : "";
+  $("ls-retry").hidden = ls.status !== "wrong";
+  const next = $("ls-next");
+  next.hidden = !(ls.status === "done" || ls.status === "info");
+  const last = ls.step + 1 >= lesson.steps.length;
+  next.textContent = !last ? "Next" : ls.lesson + 1 < LESSONS.length ? "Next lesson" : "Finish";
+  padHint("ls-hints", ls.status === "task" ? "D-pad move · A play · X start over · B lessons" : "D-pad choose · A press · B lessons");
+}
+
+// Puzzle badge on the home screen.
+void refreshPuzzleCount();
