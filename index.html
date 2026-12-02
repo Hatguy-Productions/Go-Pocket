@@ -38,6 +38,10 @@
           <button id="open-history" data-nav>History</button>
           <button id="open-settings" data-nav aria-label="Settings">&#x2699;&#xFE0E;</button>
         </div>
+        <div class="row">
+          <button id="open-puzzles" class="grow" data-nav>Puzzles <span id="puzzle-count" class="count" hidden></span></button>
+          <button id="open-lessons" class="grow" data-nav>Lessons</button>
+        </div>
       </div>
 
       <!-- In a game -->
@@ -106,6 +110,51 @@
         <div id="hist-list" class="hist-list scroll"></div>
         <p id="hist-storage" class="note small"></p>
       </div>
+      <!-- Puzzles -->
+      <div id="puzzles" class="screen" hidden>
+        <div class="title-row">
+          <h1>Puzzles</h1>
+          <button id="pz-back" data-nav>Back</button>
+        </div>
+        <div id="pz-summary" class="pz-summary">
+          <div id="pz-summary-text" class="pz-text"></div>
+          <div class="row">
+            <button id="pz-start" class="primary grow" data-nav>Start</button>
+            <button id="pz-early" class="grow" data-nav>Practise early</button>
+          </div>
+        </div>
+        <div id="pz-play" class="pz-play" hidden>
+          <div class="pz-head"><b id="pz-prompt"></b><span id="pz-progress" class="note"></span></div>
+          <p id="pz-context" class="note"></p>
+          <p id="pz-feedback" class="pz-feedback" hidden></p>
+          <div class="row">
+            <button id="pz-retry" class="primary" data-nav hidden>Try again</button>
+            <button id="pz-show" data-nav hidden>Show answer</button>
+            <button id="pz-next" class="primary" data-nav hidden>Next puzzle</button>
+            <button id="pz-pv" data-nav hidden>Show KataGo's idea</button>
+          </div>
+        </div>
+        <p id="pz-hints" class="note small pad-only"></p>
+      </div>
+      <!-- Lessons -->
+      <div id="lessons" class="screen" hidden>
+        <div class="title-row">
+          <h1>Lessons</h1>
+          <button id="ls-back" data-nav>Back</button>
+        </div>
+        <div id="ls-list" class="hist-list"></div>
+        <div id="ls-step" class="pz-play" hidden>
+          <div class="pz-head"><b id="ls-title"></b><span id="ls-progress" class="note"></span></div>
+          <p id="ls-text" class="ls-text"></p>
+          <p id="ls-feedback" class="pz-feedback" hidden></p>
+          <div class="row">
+            <button id="ls-retry" class="primary" data-nav hidden>Try again</button>
+            <button id="ls-next" class="primary" data-nav hidden>Next</button>
+          </div>
+        </div>
+        <p id="ls-summary" class="note small"></p>
+        <p id="ls-hints" class="note small pad-only"></p>
+      </div>
       <!-- Settings -->
       <div id="settings" class="screen scroll" hidden>
         <div class="title-row">
@@ -130,6 +179,11 @@
           <span class="label">Controller</span>
           <button id="swap-ab" class="toggle" data-nav></button>
           <p class="note">Turn this on if A and B feel backwards (Nintendo-style layout).</p>
+          <div class="row">
+            <div class="cycler grow" data-key="rumble" tabindex="0" data-nav></div>
+            <button id="rumble-test" data-nav>Test</button>
+          </div>
+          <p id="rumble-note" class="note"></p>
         </section>
 
         <section class="set-section">
