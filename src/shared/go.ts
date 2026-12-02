@@ -113,6 +113,16 @@ export class Game {
 
   get handicapStones(): number[] { return [...this.setupStones]; }
 
+  /** A position with stones already on the board (for lessons and problems). */
+  static fromStones(settings: Partial<GameSettings>, black: [number, number][], white: [number, number][], toMove: Color = BLACK): Game {
+    const g = new Game({ ...settings, handicap: 0 });
+    for (const [x, y] of black) g.board[g.idx(x, y)] = BLACK;
+    for (const [x, y] of white) g.board[g.idx(x, y)] = WHITE;
+    g.toMove = toMove;
+    g.positionHistory = new Set([g.key()]);
+    return g;
+  }
+
   idx(x: number, y: number) { return y * this.size + x; }
   xy(p: number): [number, number] { return [p % this.size, Math.floor(p / this.size)]; }
   onBoard(x: number, y: number) { return x >= 0 && y >= 0 && x < this.size && y < this.size; }
