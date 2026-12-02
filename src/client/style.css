@@ -211,3 +211,17 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .h-sub { color: var(--muted); font-size: .78em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hist-del { padding: .3em .7em; color: var(--muted); }
 .note.small { font-size: .75em; }
+
+/* Puzzles and lessons */
+.count { display: inline-block; min-width: 1.4em; padding: 0 .4em; margin-left: .3em; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: .8em; font-weight: 800; }
+.pz-summary, .pz-play { display: flex; flex-direction: column; gap: .5em; min-height: 0; overflow-y: auto; }
+.pz-text p { margin: 0 0 .5em; font-size: .9em; line-height: 1.4; }
+.pz-head { display: flex; justify-content: space-between; align-items: baseline; gap: .5em; }
+.pz-feedback { margin: 0; font-size: .88em; line-height: 1.4; padding: .45em .6em; border-radius: 9px; background: #2b2925; }
+.pz-feedback.right { background: #1f3a2e; }
+.pz-feedback.wrong { background: #43291f; }
+.ls-text { margin: 0; font-size: .92em; line-height: 1.45; }
+#lessons .hist-list, #ls-step { flex: 1; }
+.o-mark { fill: none; stroke: var(--danger); stroke-width: 0.07; pointer-events: none; }
+.pad-only:empty { display: none; }
+#pz-hints, #ls-hints { margin-top: auto; }

@@ -3,6 +3,7 @@
 import type { Color, GameSettings, Move } from "../shared/go.js";
 import { BLACK, WHITE } from "../shared/go.js";
 import type { TurnAnalysis, Candidate, Point } from "../shared/review.js";
+import type { Puzzle } from "../shared/puzzles.js";
 
 export interface Accuracy { you: number; cpu: number }
 
@@ -26,6 +27,8 @@ export interface HistoryGame {
   accuracy?: Accuracy;
   /** Analysed positions so far (for "review in progress"). */
   reviewed?: number;
+  /** Puzzles made from this game (set once the review is complete). */
+  puzzles?: number;
   /** Stored size in bytes, game plus review, for the storage display. */
   bytes: number;
 }
@@ -106,16 +109,18 @@ export function decodeTurns(enc: (string | null)[]): (TurnAnalysis | null)[] {
 const DB = "go-pocket";
 const GAMES = "games";
 const REVIEWS = "reviews";
+const PUZZLES = "puzzles";
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB, 1);
+      const req = indexedDB.open(DB, 2);
       req.onupgradeneeded = () => {
         const d = req.result;
         if (!d.objectStoreNames.contains(GAMES)) d.createObjectStore(GAMES, { keyPath: "id" });
         if (!d.objectStoreNames.contains(REVIEWS)) d.createObjectStore(REVIEWS);
+        if (!d.objectStoreNames.contains(PUZZLES)) d.createObjectStore(PUZZLES, { keyPath: "id" });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => { dbPromise = null; reject(req.error); };
@@ -175,19 +180,52 @@ export async function prune(keep: number): Promise<number> {
   return extra.length;
 }
 
+/** Delete a game, its review and its puzzles. */
 export async function deleteGame(id: string): Promise<void> {
   const d = await db();
-  const tx = d.transaction([GAMES, REVIEWS], "readwrite");
+  const own = (await listPuzzles()).filter((p) => p.gameId === id);
+  const tx = d.transaction([GAMES, REVIEWS, PUZZLES], "readwrite");
   tx.objectStore(GAMES).delete(id);
   tx.objectStore(REVIEWS).delete(id);
+  for (const p of own) tx.objectStore(PUZZLES).delete(p.id);
   await done(tx);
 }
 
-export async function deleteAll(): Promise<void> {
+/** Delete all games and reviews (puzzles are kept unless `puzzlesToo`). */
+export async function deleteAll(puzzlesToo = true): Promise<void> {
   const d = await db();
-  const tx = d.transaction([GAMES, REVIEWS], "readwrite");
+  const tx = d.transaction([GAMES, REVIEWS, PUZZLES], "readwrite");
   tx.objectStore(GAMES).clear();
   tx.objectStore(REVIEWS).clear();
+  if (puzzlesToo) tx.objectStore(PUZZLES).clear();
+  await done(tx);
+}
+
+// ---------- Puzzles ----------
+// Puzzles keep their own copy of the position, so they outlive old games dropped
+// by the "Games kept" limit.
+
+export async function listPuzzles(): Promise<Puzzle[]> {
+  const d = await db();
+  return result(d.transaction(PUZZLES).objectStore(PUZZLES).getAll() as IDBRequest<Puzzle[]>);
+}
+
+export async function savePuzzle(p: Puzzle): Promise<void> {
+  const d = await db();
+  const tx = d.transaction(PUZZLES, "readwrite");
+  tx.objectStore(PUZZLES).put(p);
+  await done(tx);
+}
+
+/** Store the puzzles made from a game (once), and note the count on the game. */
+export async function addPuzzles(gameId: string, list: Puzzle[]): Promise<void> {
+  const d = await db();
+  const tx = d.transaction([GAMES, PUZZLES], "readwrite");
+  const store = tx.objectStore(PUZZLES);
+  for (const p of list) store.put(p);
+  const games = tx.objectStore(GAMES);
+  const g = await result(games.get(gameId) as IDBRequest<HistoryGame | undefined>);
+  if (g) { g.puzzles = list.length; games.put(g); }
   await done(tx);
 }
 
