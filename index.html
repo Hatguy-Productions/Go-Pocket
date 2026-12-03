@@ -39,6 +39,7 @@
           <button id="open-settings" data-nav aria-label="Settings">&#x2699;&#xFE0E;</button>
         </div>
         <div class="row">
+          <button id="open-friend" class="grow" data-nav>Play a friend</button>
           <button id="open-puzzles" class="grow" data-nav>Puzzles <span id="puzzle-count" class="count" hidden></span></button>
           <button id="open-lessons" class="grow" data-nav>Lessons</button>
         </div>
@@ -54,6 +55,7 @@
           <p id="status" class="status" role="status" aria-live="polite"></p>
           <span id="move-num" class="move-num"></span>
         </div>
+        <p id="net" class="net" hidden></p>
 
         <div id="scoring" class="scoring" hidden>
           <table id="score-table" class="score-table"></table>
@@ -109,6 +111,39 @@
         <p id="hist-empty" class="note" hidden>No finished games yet. Games are saved here when they end, so you can review them later.</p>
         <div id="hist-list" class="hist-list scroll"></div>
         <p id="hist-storage" class="note small"></p>
+      </div>
+      <!-- Play a friend -->
+      <div id="friend" class="screen" hidden>
+        <div class="title-row">
+          <h1>Play a friend</h1>
+          <button id="fr-back" data-nav>Back</button>
+        </div>
+        <div id="fr-menu" class="pz-play">
+          <label class="field"><span class="label">Your name</span>
+            <input id="fr-name" type="text" maxlength="16" autocomplete="nickname" spellcheck="false"></label>
+          <div class="row">
+            <button id="fr-host" class="primary grow" data-nav>Host a game</button>
+            <button id="fr-join" class="grow" data-nav>Join a game</button>
+          </div>
+          <p id="fr-settings" class="note"></p>
+          <p class="note">Your friend can play on any phone, tablet or computer: they open Go Pocket in a browser, choose Play a friend, then Join, and enter your code.</p>
+        </div>
+        <div id="fr-hosting" class="pz-play" hidden>
+          <p class="note">Give your friend this code:</p>
+          <div id="fr-code" class="big-code"></div>
+          <div class="row">
+            <button id="fr-share" class="primary grow" data-nav>Share invite</button>
+            <button id="fr-cancel" class="grow" data-nav>Cancel</button>
+          </div>
+          <p id="fr-host-status" class="note"></p>
+        </div>
+        <div id="fr-joining" class="pz-play" hidden>
+          <p class="note">Enter your friend's code:</p>
+          <input id="fr-code-input" class="code-input" type="text" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="·····">
+          <div id="fr-keys" class="code-keys"></div>
+          <button id="fr-join-go" class="primary wide" data-nav>Join</button>
+          <p id="fr-join-status" class="note"></p>
+        </div>
       </div>
       <!-- Puzzles -->
       <div id="puzzles" class="screen" hidden>
