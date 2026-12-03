@@ -238,3 +238,26 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .net::before { content: "●"; margin-right: .35em; }
 .net.ok::before { color: #5fc28b; } .net.warn::before { color: #e0b44c; } .net.bad::before { color: var(--danger); }
 .net.bad, .net.warn { color: var(--muted); }
+
+/* Profiles */
+.prof-chip { display: inline-flex; align-items: center; gap: .45em; padding: .2em .7em .2em .25em; border-radius: 99px; font-weight: 700; max-width: 62%; }
+.prof-chip .pc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar { display: inline-grid; place-items: center; width: 1.7em; height: 1.7em; border-radius: 50%; font-size: .95em; line-height: 1; flex: none; }
+.avatar.big { width: 2.2em; height: 2.2em; font-size: 1.15em; }
+.pf-head { display: flex; align-items: center; gap: .5em; min-width: 0; }
+.pf-head #pf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-section { display: flex; flex-direction: column; gap: .5em; }
+.pf-stats p { margin: 0 0 .35em; font-size: .9em; line-height: 1.4; }
+.pf-rank { font-size: 1.05em !important; }
+.pf-table { width: 100%; border-collapse: collapse; font-size: .82em; margin: .2em 0 .5em; }
+.pf-table th { text-align: left; color: var(--muted); font-weight: 600; padding: .2em 0; }
+.pf-table th:last-child, .pf-table td:last-child { text-align: right; }
+.pf-table td { padding: .2em 0; border-top: 1px solid #33302a; }
+.pf-preview { display: flex; align-items: center; gap: .6em; font-weight: 700; font-size: 1.05em; }
+.pf-icons { display: grid; grid-template-columns: repeat(8, 1fr); gap: .25em; }
+.pf-icons button { padding: .25em 0; font-size: 1.15em; min-width: 0; }
+.pf-colors { display: grid; grid-template-columns: repeat(8, 1fr); gap: .3em; }
+.pf-colors button { height: 1.7em; min-width: 0; border-radius: 99px; padding: 0; }
+.pf-icons button.sel, .pf-colors button.sel { outline: 3px solid var(--accent); outline-offset: 1px; }
+.pf-item .h-res { display: flex; align-items: center; gap: .5em; }
+.danger-btn { color: var(--danger); }

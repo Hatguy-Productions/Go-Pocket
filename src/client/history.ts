@@ -4,6 +4,7 @@ import type { Color, GameSettings, Move } from "../shared/go.js";
 import { BLACK, WHITE } from "../shared/go.js";
 import type { TurnAnalysis, Candidate, Point } from "../shared/review.js";
 import type { Puzzle } from "../shared/puzzles.js";
+import { dbName } from "./profile.js";
 
 export interface Accuracy { you: number; cpu: number }
 
@@ -108,16 +109,20 @@ export function decodeTurns(enc: (string | null)[]): (TurnAnalysis | null)[] {
 }
 
 // ---------- IndexedDB ----------
-const DB = "go-pocket";
 const GAMES = "games";
 const REVIEWS = "reviews";
 const PUZZLES = "puzzles";
 let dbPromise: Promise<IDBDatabase> | null = null;
 
+/** The current profile's database. */
 function db(): Promise<IDBDatabase> {
-  if (!dbPromise) {
-    dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB, 2);
+  if (!dbPromise) dbPromise = openDb(dbName()).catch((e) => { dbPromise = null; throw e; });
+  return dbPromise;
+}
+
+function openDb(name: string): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+      const req = indexedDB.open(name, 2);
       req.onupgradeneeded = () => {
         const d = req.result;
         if (!d.objectStoreNames.contains(GAMES)) d.createObjectStore(GAMES, { keyPath: "id" });
@@ -125,10 +130,8 @@ function db(): Promise<IDBDatabase> {
         if (!d.objectStoreNames.contains(PUZZLES)) d.createObjectStore(PUZZLES, { keyPath: "id" });
       };
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => { dbPromise = null; reject(req.error); };
+      req.onerror = () => reject(req.error);
     });
-  }
-  return dbPromise;
 }
 
 function done(tx: IDBTransaction): Promise<void> {
@@ -251,4 +254,39 @@ export async function saveReview(id: string, turns: (TurnAnalysis | null)[], acc
   g.bytes = 200 + textBytes(g.moves) + enc.reduce((n, s) => n + (s ? textBytes(s) : 0), 0);
   games.put(g);
   await done(tx);
+}
+
+// ---------- Backup and restore ----------
+export interface ProfileData {
+  games: HistoryGame[];
+  /** Encoded reviews by game id. */
+  reviews: Record<string, (string | null)[]>;
+  puzzles: Puzzle[];
+}
+
+/** Everything in the current profile's database. */
+export async function dumpAll(): Promise<ProfileData> {
+  const d = await db();
+  const tx = d.transaction([GAMES, REVIEWS, PUZZLES]);
+  const games = await result(tx.objectStore(GAMES).getAll() as IDBRequest<HistoryGame[]>);
+  const keys = await result(tx.objectStore(REVIEWS).getAllKeys());
+  const vals = await result(tx.objectStore(REVIEWS).getAll() as IDBRequest<(string | null)[][]>);
+  const puzzles = await result(tx.objectStore(PUZZLES).getAll() as IDBRequest<Puzzle[]>);
+  const reviews: Record<string, (string | null)[]> = {};
+  keys.forEach((k, i) => { reviews[String(k)] = vals[i]; });
+  return { games, reviews, puzzles };
+}
+
+/** Fill another profile's (empty) database from a backup. */
+export async function loadInto(profileDb: string, data: ProfileData): Promise<void> {
+  const d = await openDb(profileDb);
+  try {
+    const tx = d.transaction([GAMES, REVIEWS, PUZZLES], "readwrite");
+    for (const g of data.games) if (g && typeof g.id === "string" && typeof g.moves === "string") tx.objectStore(GAMES).put(g);
+    for (const [id, enc] of Object.entries(data.reviews)) if (Array.isArray(enc)) tx.objectStore(REVIEWS).put(enc, id);
+    for (const p of data.puzzles) if (p && typeof p.id === "string") tx.objectStore(PUZZLES).put(p);
+    await done(tx);
+  } finally {
+    d.close();
+  }
 }

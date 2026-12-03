@@ -1,3 +1,4 @@
+import { pkey } from "./profile.js";
 // Stone sounds.
 //
 // If a real recording exists at public/sounds/stone.(wav|mp3|ogg), it's used,
@@ -48,7 +49,7 @@ let S: SoundSettings = loadSettings();
 
 function loadSettings(): SoundSettings {
   try {
-    const saved = JSON.parse(localStorage.getItem("go.sound") || "null");
+    const saved = JSON.parse(localStorage.getItem(pkey("go.sound")) || "null");
     if (saved && typeof saved === "object") {
       const out = { ...DEFAULT_SOUND };
       for (const k of Object.keys(out) as (keyof SoundSettings)[]) if (typeof saved[k] === "number" && isFinite(saved[k])) out[k] = saved[k];
@@ -64,7 +65,7 @@ export function getSoundSettings(): SoundSettings { return { ...S }; }
 export function setSoundSettings(next: Partial<SoundSettings>) {
   const lengthChanged = next.length !== undefined && next.length !== S.length;
   S = { ...S, ...next };
-  try { localStorage.setItem("go.sound", JSON.stringify(S)); } catch { /* ignore */ }
+  try { localStorage.setItem(pkey("go.sound"), JSON.stringify(S)); } catch { /* ignore */ }
   if (live) {
     live.out.gain.value = S.volume;
     live.wet.gain.value = S.room;
@@ -73,7 +74,7 @@ export function setSoundSettings(next: Partial<SoundSettings>) {
 }
 
 export function resetSoundSettings() {
-  try { localStorage.removeItem("go.sound"); } catch { /* ignore */ }
+  try { localStorage.removeItem(pkey("go.sound")); } catch { /* ignore */ }
   setSoundSettings({ ...DEFAULT_SOUND });
 }
 
@@ -103,12 +104,12 @@ let master: GainNode | null = null;
 let sample: AudioBuffer | null = null;
 let muted = false;
 
-try { muted = localStorage.getItem("go.muted") === "1"; } catch { /* ignore */ }
+try { muted = localStorage.getItem(pkey("go.muted")) === "1"; } catch { /* ignore */ }
 
 export function isMuted() { return muted; }
 export function setMuted(m: boolean) {
   muted = m;
-  try { localStorage.setItem("go.muted", m ? "1" : "0"); } catch { /* ignore */ }
+  try { localStorage.setItem(pkey("go.muted"), m ? "1" : "0"); } catch { /* ignore */ }
 }
 
 /** Small warm room: smoothly decaying noise as the reverb's impulse response. */

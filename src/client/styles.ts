@@ -1,3 +1,4 @@
+import { pkey } from "./profile.js";
 // Board and stone styles. The choice is saved per browser.
 
 export interface StyleChoice { board: string; stones: string }
@@ -21,7 +22,7 @@ let current: StyleChoice = load();
 
 function load(): StyleChoice {
   try {
-    const s = JSON.parse(localStorage.getItem("go.style") || "null");
+    const s = JSON.parse(localStorage.getItem(pkey("go.style")) || "null");
     if (s && BOARD_STYLES.some((b) => b.id === s.board) && STONE_STYLES.some((t) => t.id === s.stones)) return s;
   } catch { /* ignore */ }
   return { ...DEFAULT_STYLE };
@@ -31,7 +32,7 @@ export function getStyle(): StyleChoice { return { ...current }; }
 
 export function setStyle(next: Partial<StyleChoice>) {
   current = { ...current, ...next };
-  try { localStorage.setItem("go.style", JSON.stringify(current)); } catch { /* ignore */ }
+  try { localStorage.setItem(pkey("go.style"), JSON.stringify(current)); } catch { /* ignore */ }
   applyStyle();
 }
 

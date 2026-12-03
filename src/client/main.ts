@@ -19,6 +19,9 @@ import { LESSONS, parseBoard, judge, Parsed, Outcome } from "./lessons.js";
 import { rumble, getRumble, setRumble, rumbleSupport, RumbleLevel } from "./rumble.js";
 import { GameLink, newCode, newToken, cleanCode, validCode, Role, LinkStatus, LinkError } from "./net.js";
 import { Msg, isMsg, mergeMoves, sameSet, defaultName, cleanName, PROTOCOL } from "./online.js";
+import * as profiles from "./profile.js";
+import { pkey } from "./profile.js";
+import { estimateRank, summarize, StatGame } from "../shared/stats.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -26,10 +29,11 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const AI_MIN_THINK_MS = 3000;
 
 // ---------- Storage ----------
+// Per-person settings go to the current profile's storage (see profile.ts).
 const store = {
-  get<T>(k: string): T | null { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : null; } catch { return null; } },
-  set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
-  del(k: string) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+  get<T>(k: string): T | null { try { const v = localStorage.getItem(pkey(k)); return v ? JSON.parse(v) : null; } catch { return null; } },
+  set(k: string, v: unknown) { try { localStorage.setItem(pkey(k), JSON.stringify(v)); } catch { /* ignore */ } },
+  del(k: string) { try { localStorage.removeItem(pkey(k)); } catch { /* ignore */ } },
 };
 
 // ---------- State ----------
@@ -61,7 +65,7 @@ interface Prefs { level: string; size: number; color: "black" | "white" | "rando
 let session: Session | null = store.get<Session>("pocket.game");
 let game = new Game({ size: (session?.settings.size ?? 19) as 9 | 13 | 19 });
 let prefs: Prefs = { level: DEFAULT_LEVEL, size: 19, color: "black", handicap: 0, rules: "chinese", komi: null, ...(store.get<Prefs>("pocket.prefs") || {}) };
-type View = "home" | "game" | "settings" | "review" | "history" | "puzzles" | "lessons" | "friend";
+type View = "home" | "game" | "settings" | "review" | "history" | "puzzles" | "lessons" | "friend" | "profile";
 let view: View = "home";
 let settingsReturn: View = "home";
 let engine: AiEngine = new SimpleEngine("Starting…");
@@ -112,7 +116,7 @@ function confirmBox(text: string): Promise<boolean> {
 let overlayStack: string[] = [];
 function show(v: View) {
   view = v;
-  for (const id of ["home", "game", "settings", "review", "history", "puzzles", "lessons", "friend"]) $(id).hidden = id !== v;
+  for (const id of ["home", "game", "settings", "review", "history", "puzzles", "lessons", "friend", "profile"]) $(id).hidden = id !== v;
   render();
   if (usingPad) focusFirst($(v));
 }
@@ -1414,6 +1418,7 @@ function goBack() {
   if (view === "puzzles") return puzzlesBack();
   if (view === "lessons") return lessonsBack();
   if (view === "friend") return friendBack();
+  if (view === "profile") return profileBack();
   if (view === "game" && session?.phase === "over") { if (session.online) leaveOnline(); return show("home"); }
 }
 
@@ -1434,7 +1439,7 @@ history.pushState({ pocket: true }, "");
 window.addEventListener("popstate", () => {
   history.pushState({ pocket: true }, "");
   if (padBackJustPressed()) return; // the controller's B already handled this
-  if (topOverlay() || view === "settings" || view === "review" || view === "history" || view === "puzzles" || view === "lessons" || view === "friend" || (view === "game" && session?.phase === "over")) goBack();
+  if (topOverlay() || view === "settings" || view === "review" || view === "history" || view === "puzzles" || view === "lessons" || view === "friend" || view === "profile" || (view === "game" && session?.phase === "over")) goBack();
   else if (view === "game") openMenu();
 });
 
@@ -1446,6 +1451,20 @@ $("open-history").onclick = () => openHistory();
 $("open-puzzles").onclick = () => void openPuzzles();
 $("open-lessons").onclick = () => openLessons();
 $("open-friend").onclick = () => openFriend();
+$("prof-chip").onclick = () => void openProfile();
+$("pf-back").onclick = () => profileBack();
+$("pf-edit").onclick = () => { profMode = "edit"; draft = { ...profiles.activeProfile() }; renderProfile(); };
+$("pf-switch").onclick = () => { profMode = "switch"; renderProfile(); };
+$("pf-backup").onclick = () => void backupProfile();
+$("pf-restore").onclick = () => $<HTMLInputElement>("pf-file").click();
+$<HTMLInputElement>("pf-file").addEventListener("change", (e) => {
+  const f = (e.target as HTMLInputElement).files?.[0];
+  (e.target as HTMLInputElement).value = "";
+  if (f) void restoreProfile(f);
+});
+$("pf-save").onclick = () => saveDraft();
+$("pf-delete").onclick = () => void deleteThisProfile();
+$("pf-new").onclick = () => { profMode = "new"; draft = { id: "", name: "", icon: profiles.ICONS[(profiles.listProfiles().length) % profiles.ICONS.length], color: profiles.COLORS[(profiles.listProfiles().length * 3) % profiles.COLORS.length], created: 0 }; renderProfile(); };
 $("fr-back").onclick = () => friendBack();
 $("fr-host").onclick = () => hostGame();
 $("fr-join").onclick = () => { friendMode = "joining"; joinError = ""; renderFriend(); if (usingPad) focusFirst($("friend"), "#fr-keys button"); };
@@ -1461,7 +1480,8 @@ $<HTMLInputElement>("fr-code-input").addEventListener("input", (e) => {
 $<HTMLInputElement>("fr-code-input").addEventListener("keydown", (e) => { if (e.key === "Enter") joinGame(); });
 $<HTMLInputElement>("fr-name").addEventListener("change", (e) => {
   myName = cleanName((e.target as HTMLInputElement).value) || myName;
-  store.set("pocket.name", myName);
+  profiles.updateProfile({ name: myName });
+  renderProfileChip();
   renderFriend();
 });
 $("pz-back").onclick = () => puzzlesBack();
@@ -2055,8 +2075,7 @@ function renderLessons() {
 void refreshPuzzleCount();
 
 // ---------- Playing a friend online ----------
-let myName = cleanName(store.get<string>("pocket.name") ?? "") || defaultName();
-store.set("pocket.name", myName);
+let myName = cleanName(profiles.activeProfile().name) || defaultName();
 let link: GameLink | null = null;
 let netStatus: LinkStatus = "connecting";
 let netError: LinkError | undefined;
@@ -2487,3 +2506,228 @@ function renderFriend() {
 function escapeHtml(t: string) {
   return t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 }
+
+// ---------- Profiles ----------
+let profMode: "main" | "edit" | "switch" | "new" = "main";
+let draft: profiles.Profile = { ...profiles.activeProfile() };
+
+function avatarHtml(p: Pick<profiles.Profile, "icon" | "color">, cls = "avatar") {
+  return `<span class="${cls}" style="background:${p.color}">${p.icon}</span>`;
+}
+
+function renderProfileChip() {
+  const p = profiles.activeProfile();
+  $("prof-chip").innerHTML = `${avatarHtml(p)}<span class="pc-name">${escapeHtml(p.name)}</span>`;
+  $("prof-chip").title = "Your profile";
+}
+
+async function openProfile() {
+  profMode = "main";
+  show("profile");
+  await renderProfile();
+  if (usingPad) focusFirst($("profile"), "#pf-edit");
+}
+
+function profileBack() {
+  if (profMode !== "main") {
+    profMode = "main";
+    void renderProfile().then(() => { if (usingPad) focusFirst($("profile"), "#pf-edit"); });
+    return;
+  }
+  show("home");
+}
+
+function statGames(list: HistoryGame[]): StatGame[] {
+  return list.map((g) => ({
+    date: g.date, level: g.level, opponent: g.opponent, winner: g.winner, aiColor: g.aiColor,
+    size: g.settings.size, handicap: g.settings.handicap ?? 0, accuracy: g.accuracy?.you,
+  }));
+}
+const recText = (r: { wins: number; losses: number; draws: number }) =>
+  `${r.wins}–${r.losses}${r.draws ? `–${r.draws}` : ""}`;
+
+async function renderProfile() {
+  const p = profiles.activeProfile();
+  $("pf-avatar").outerHTML = avatarHtml(p, "avatar big\" id=\"pf-avatar");
+  $("pf-name").textContent = p.name;
+  for (const id of ["pf-main", "pf-editor", "pf-switcher"]) $(id).hidden = true;
+  $(profMode === "main" ? "pf-main" : profMode === "switch" ? "pf-switcher" : "pf-editor").hidden = false;
+
+  if (profMode === "edit" || profMode === "new") {
+    $("pf-editor-title").textContent = profMode === "new" ? "New profile" : "Edit profile";
+    const name = $<HTMLInputElement>("pf-name-input");
+    if (document.activeElement !== name) name.value = draft.name;
+    name.oninput = () => { draft.name = name.value; renderDraftPreview(); };
+    const icons = $("pf-icons");
+    icons.replaceChildren(...profiles.ICONS.map((ic) => {
+      const b = document.createElement("button");
+      b.textContent = ic;
+      b.dataset.nav = "";
+      b.className = ic === draft.icon ? "sel" : "";
+      b.onclick = () => { draft.icon = ic; renderProfile(); };
+      return b;
+    }));
+    const colors = $("pf-colors");
+    colors.replaceChildren(...profiles.COLORS.map((c) => {
+      const b = document.createElement("button");
+      b.style.background = c;
+      b.dataset.nav = "";
+      b.className = c === draft.color ? "sel" : "";
+      b.setAttribute("aria-label", "Colour");
+      b.onclick = () => { draft.color = c; renderProfile(); };
+      return b;
+    }));
+    $("pf-save").textContent = profMode === "new" ? "Create and switch" : "Save";
+    $("pf-delete").hidden = profMode === "new" || profiles.listProfiles().length <= 1;
+    renderDraftPreview();
+    return;
+  }
+  if (profMode === "switch") {
+    const list = $("pf-list");
+    list.replaceChildren(...profiles.listProfiles().map((q) => {
+      const b = document.createElement("button");
+      b.className = "hist-item pf-item";
+      b.dataset.nav = "";
+      b.innerHTML = `<span class="h-top"><span class="h-res">${avatarHtml(q)} ${escapeHtml(q.name)}</span><span class="h-date">${q.id === p.id ? "Current" : ""}</span></span>`;
+      b.onclick = () => { if (q.id !== p.id) { leaveOnlineQuietly(); profiles.switchTo(q.id); } else profileBack(); };
+      return b;
+    }));
+    return;
+  }
+
+  // Stats
+  let games: HistoryGame[] = [];
+  try { games = await matches.listGames(); } catch { /* unavailable */ }
+  if (view !== "profile" || profMode !== "main") return;
+  const sg = statGames(games);
+  const sum = summarize(sg, AI_LEVELS.map((l) => l.id));
+  const rank = estimateRank(sg);
+  const parts: string[] = [];
+  parts.push(rank
+    ? `<p class="pf-rank">About <b>${rank.label}</b></p><p class="note">Estimated from your last ${rank.games} games against the computer: likely between ${rank.low} and ${rank.high}. It firms up the more you play.</p>`
+    : `<p class="pf-rank">Rank: <b>not yet known</b></p><p class="note">Play at least 5 finished games against the computer and Go Pocket will estimate your rank.</p>`);
+  const t = sum.total;
+  parts.push(`<p>${t.wins + t.losses + t.draws} games saved · ${t.wins} won · ${t.losses} lost${t.draws ? ` · ${t.draws} drawn` : ""}</p>`);
+  if (sum.accuracy) {
+    const a = sum.accuracy;
+    const trend = a.earlier === null ? "" : a.recent > a.earlier ? ` (up from ${a.earlier}%)` : a.recent < a.earlier ? ` (down from ${a.earlier}%)` : " (same as before)";
+    parts.push(`<p>Accuracy: <b>${a.recent}%</b> over your last ${a.count} reviewed game${a.count === 1 ? "" : "s"}${trend}</p>`);
+  }
+  if (sum.byLevel.length) {
+    parts.push(`<table class="pf-table"><tr><th>Against the computer</th><th>Won–lost</th></tr>${sum.byLevel.map((r) => `<tr><td>${findLevel(r.level).label}</td><td>${recText(r.rec)}</td></tr>`).join("")}</table>`);
+  }
+  if (sum.byFriend.length) {
+    parts.push(`<table class="pf-table"><tr><th>Against friends</th><th>Won–lost</th></tr>${sum.byFriend.map((r) => `<tr><td>${escapeHtml(r.name)}</td><td>${recText(r.rec)}</td></tr>`).join("")}</table>`);
+  }
+  $("pf-stats").innerHTML = parts.join("");
+  $("pf-note").textContent = `Stats come from Match history, which keeps your ${keepGames} newest games.`;
+}
+
+function renderDraftPreview() {
+  $("pf-preview").innerHTML = `${avatarHtml(draft, "avatar big")}<span>${escapeHtml(cleanName(draft.name) || "Your name")}</span>`;
+}
+
+function saveDraft() {
+  const name = cleanName(draft.name);
+  if (!name) return toast("Type a name first.");
+  if (profMode === "new") {
+    const p = profiles.createProfile(name, draft.icon, draft.color);
+    leaveOnlineQuietly();
+    return profiles.switchTo(p.id);
+  }
+  profiles.updateProfile({ name, icon: draft.icon, color: draft.color });
+  myName = name;
+  renderProfileChip();
+  profMode = "main";
+  void renderProfile();
+  toast("Profile saved.");
+}
+
+async function deleteThisProfile() {
+  const p = profiles.activeProfile();
+  if (profiles.listProfiles().length <= 1) return toast("You need at least one profile.");
+  if (!(await confirmBox(`Delete ${p.name}'s profile? Their games, reviews, puzzles, lesson progress and settings are deleted for good. Make a backup first if you might want them back.`))) return;
+  leaveOnlineQuietly();
+  await profiles.deleteProfile(p.id);
+  profiles.switchTo(profiles.listProfiles()[0].id);
+}
+
+/** Close an online connection without ending the friend's game (it can be rejoined). */
+function leaveOnlineQuietly() {
+  link?.close();
+  link = null;
+}
+
+interface BackupFile {
+  format: "go-pocket-profile";
+  version: 1;
+  exported: number;
+  profile: { name: string; icon: string; color: string };
+  settings: Record<string, string>;
+  data: matches.ProfileData;
+}
+
+async function backupProfile() {
+  const p = profiles.activeProfile();
+  let data: matches.ProfileData;
+  try { data = await matches.dumpAll(); }
+  catch { return toast("Couldn't read this profile's games."); }
+  const file: BackupFile = {
+    format: "go-pocket-profile", version: 1, exported: Date.now(),
+    profile: { name: p.name, icon: p.icon, color: p.color },
+    settings: profiles.exportSettings(), data,
+  };
+  const blob = new Blob([JSON.stringify(file)], { type: "application/json" });
+  const day = new Date().toISOString().slice(0, 10);
+  const fname = `go-pocket-${p.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "profile"}-${day}.json`;
+  // Prefer the share sheet on phones (save to Drive, Files, email…), else download.
+  try {
+    const f = new File([blob], fname, { type: "application/json" });
+    if (navigator.canShare?.({ files: [f] }) && navigator.share) {
+      await navigator.share({ files: [f], title: "Go Pocket backup" });
+      return toast("Backup shared.");
+    }
+  } catch (e) {
+    if ((e as Error).name === "AbortError") return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30_000);
+  toast(`Backup saved as ${fname} (${fmtBytes(blob.size)}).`, 5000);
+}
+
+async function restoreProfile(f: File) {
+  let file: BackupFile;
+  try {
+    file = JSON.parse(await f.text());
+    if (file.format !== "go-pocket-profile" || !file.data || !Array.isArray(file.data.games)) throw new Error("not a backup");
+  } catch {
+    return toast("That file isn't a Go Pocket backup.", 4000);
+  }
+  const taken = new Set(profiles.listProfiles().map((q) => q.name));
+  let name = cleanName(file.profile?.name ?? "") || "Restored";
+  for (let i = 2; taken.has(name); i++) name = `${cleanName(file.profile?.name ?? "Restored").slice(0, 12)} ${i}`;
+  const icon = profiles.ICONS.includes(file.profile?.icon) ? file.profile.icon : profiles.ICONS[0];
+  const color = profiles.COLORS.includes(file.profile?.color) ? file.profile.color : profiles.COLORS[0];
+  const n = file.data.games.length;
+  if (!(await confirmBox(`Restore "${name}" with ${n} saved game${n === 1 ? "" : "s"} as a new profile on this device?`))) return;
+  const p = profiles.createProfile(name, icon, color);
+  try {
+    await matches.loadInto(profiles.dbName(p.id), {
+      games: file.data.games, reviews: file.data.reviews ?? {}, puzzles: file.data.puzzles ?? [],
+    });
+    profiles.importSettings(file.settings ?? {}, p.id);
+    profiles.updateProfile({ name }, p.id);
+  } catch {
+    await profiles.deleteProfile(p.id).catch(() => undefined);
+    return toast("Couldn't restore that backup.", 4000);
+  }
+  leaveOnlineQuietly();
+  profiles.switchTo(p.id);
+}
+
+renderProfileChip();

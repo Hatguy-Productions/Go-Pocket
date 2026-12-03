@@ -1,3 +1,4 @@
+import { pkey } from "./profile.js";
 // Controller rumble. Uses the controller's own motors when the browser exposes
 // them (Gamepad vibrationActuator), otherwise the device's vibration motor.
 
@@ -6,14 +7,14 @@ export type RumbleLevel = 0 | 1 | 2 | 3; // off, light, medium, strong
 
 let level: RumbleLevel = 2;
 try {
-  const v = localStorage.getItem("pocket.rumble");
+  const v = localStorage.getItem(pkey("pocket.rumble"));
   if (v !== null) level = Math.max(0, Math.min(3, Number(v))) as RumbleLevel;
 } catch { /* ignore */ }
 
 export function getRumble(): RumbleLevel { return level; }
 export function setRumble(v: RumbleLevel) {
   level = v;
-  try { localStorage.setItem("pocket.rumble", String(v)); } catch { /* ignore */ }
+  try { localStorage.setItem(pkey("pocket.rumble"), String(v)); } catch { /* ignore */ }
 }
 
 /** Pulses: [duration ms, strength 0-1, pause after ms]. */
