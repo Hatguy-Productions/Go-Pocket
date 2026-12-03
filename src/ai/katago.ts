@@ -136,8 +136,14 @@ export class KataGoEngine implements AiEngine {
   }
 
   private base(game: Game) {
+    // The engine works out the ko point (and its recent-move inputs) from the earlier
+    // boards; without them it may suggest retaking a ko straight away.
+    const prev = game.moves.length ? new Game(game.settings, game.moves.slice(0, -1)) : null;
+    const prev2 = game.moves.length > 1 ? new Game(game.settings, game.moves.slice(0, -2)) : null;
     return {
       board: boardState(game),
+      ...(prev ? { previousBoard: boardState(prev) } : {}),
+      ...(prev2 ? { previousPreviousBoard: boardState(prev2) } : {}),
       currentPlayer: toPlayer(game.toMove),
       moveHistory: moveHistory(game),
       komi: game.settings.komi,
@@ -229,6 +235,8 @@ export class KataGoEngine implements AiEngine {
     const candidates = a.moves
       .slice()
       .sort((p, q) => p.order - q.order)
+      // Never suggest a move the rules here don't allow (ko, superko).
+      .filter((m) => m.x < 0 || game.isLegal(m.x, m.y))
       .slice(0, 8)
       .map((m) => ({
         move: (m.x < 0 ? null : [m.x, m.y]) as Point,
