@@ -11,7 +11,7 @@ import { BOARD_STYLES, STONE_STYLES, getStyle, setStyle, applyStyle, stoneDefs, 
 import { AiEngine, SimpleEngine, AI_LEVELS, DEFAULT_LEVEL, findLevel } from "./engine.js";
 import { NETWORKS, NetworkId, isDownloaded, downloadNetwork, deleteNetwork, networkUrl, storageEstimate } from "./networks.js";
 import { startInput, PadButton, getSwapAB, setSwapAB, padBackJustPressed } from "./gamepad.js";
-import { TurnAnalysis, MoveReview, Candidate, Point, VERDICT_LABEL, reviewMove, accuracyFor } from "../shared/review.js";
+import { TurnAnalysis, MoveReview, Candidate, Point, VERDICT_LABEL, reviewMove, accuracyFor, dropIllegalCandidates } from "../shared/review.js";
 import * as matches from "./history.js";
 import type { HistoryGame } from "./history.js";
 import { Puzzle, makePuzzles, schedule, samePoint, PUZZLE_TOLERANCE } from "../shared/puzzles.js";
@@ -883,6 +883,7 @@ async function openReviewFor(src: ReviewSource, from: View) {
       if (legacy && legacy.key === JSON.stringify([src.settings, src.moves])) turns = legacy.turns;
     }
     if (!turns || turns.length !== src.moves.length + 1) turns = new Array(src.moves.length + 1).fill(null);
+    else dropIllegalCandidates(src.settings, src.moves, turns);
     const level = findLevel(src.level);
     // Explain moves in terms of the rank you chose to play against (near your own level).
     const profile = level.profile ?? "rank_5k";
@@ -1653,6 +1654,20 @@ function loadPuzzle() {
   pz.result = null;
   pz.showPv = false;
   const g = new Game(p.settings, matches.decodeMoves(p.moves));
+  // Puzzles made before the engine knew about ko may name an illegal move (an
+  // immediate ko recapture): keep only legal answers, and drop the puzzle if none are left.
+  const legal = p.answers.filter((a) => a && g.isLegal(a[0], a[1], p.color));
+  if (!p.best || !g.isLegal(p.best[0], p.best[1], p.color)) {
+    if (!legal.length) {
+      void matches.savePuzzle({ ...p, mastered: true }).catch(() => undefined);
+      pz.queue.splice(pz.index, 1);
+      return loadPuzzle();
+    }
+    p.best = legal[0];
+    p.bestPv = [];
+  }
+  p.answers = legal;
+  void matches.savePuzzle(p).catch(() => undefined);
   practice = { game: g, color: p.color, active: true, onPoint: puzzlePoint, onX: revealPuzzle, overlay: drawPuzzleOverlay };
   centerCursor(g.size);
   renderPuzzles();
