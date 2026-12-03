@@ -17,6 +17,8 @@ import type { HistoryGame } from "./history.js";
 import { Puzzle, makePuzzles, schedule, samePoint, PUZZLE_TOLERANCE } from "../shared/puzzles.js";
 import { LESSONS, parseBoard, judge, Parsed, Outcome } from "./lessons.js";
 import { rumble, getRumble, setRumble, rumbleSupport, RumbleLevel } from "./rumble.js";
+import { GameLink, newCode, newToken, cleanCode, validCode, Role, LinkStatus, LinkError } from "./net.js";
+import { Msg, isMsg, mergeMoves, sameSet, defaultName, cleanName, PROTOCOL } from "./online.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -42,13 +44,24 @@ interface Session {
   level: string;
   /** Match-history id, once the finished game has been saved there. */
   historyId?: string;
+  /** Set for games against a friend online (aiColor is then the friend's colour). */
+  online?: OnlineInfo;
+}
+interface OnlineInfo {
+  code: string;
+  role: Role;
+  token: string;
+  oppName: string;
+  myAccepted: boolean;
+  theirAccepted: boolean;
+  resignedBy: Color | null;
 }
 interface Prefs { level: string; size: number; color: "black" | "white" | "random"; handicap: number; rules: Rules; komi: number | null }
 
 let session: Session | null = store.get<Session>("pocket.game");
 let game = new Game({ size: (session?.settings.size ?? 19) as 9 | 13 | 19 });
 let prefs: Prefs = { level: DEFAULT_LEVEL, size: 19, color: "black", handicap: 0, rules: "chinese", komi: null, ...(store.get<Prefs>("pocket.prefs") || {}) };
-type View = "home" | "game" | "settings" | "review" | "history" | "puzzles" | "lessons";
+type View = "home" | "game" | "settings" | "review" | "history" | "puzzles" | "lessons" | "friend";
 let view: View = "home";
 let settingsReturn: View = "home";
 let engine: AiEngine = new SimpleEngine("Starting…");
@@ -99,7 +112,7 @@ function confirmBox(text: string): Promise<boolean> {
 let overlayStack: string[] = [];
 function show(v: View) {
   view = v;
-  for (const id of ["home", "game", "settings", "review", "history", "puzzles", "lessons"]) $(id).hidden = id !== v;
+  for (const id of ["home", "game", "settings", "review", "history", "puzzles", "lessons", "friend"]) $(id).hidden = id !== v;
   render();
   if (usingPad) focusFirst($(v));
 }
@@ -231,11 +244,16 @@ function onPoint(x: number, y: number) {
   if (session.phase === "scoring") {
     if (game.at(x, y) === EMPTY) return;
     session.dead = [...game.toggleDead(new Set(session.dead), x, y)];
+    if (session.online) {
+      session.online.myAccepted = false;
+      session.online.theirAccepted = false;
+      netSend({ t: "dead", dead: session.dead });
+    }
     saveSession();
     return render();
   }
   if (session.phase !== "playing") return;
-  if (!myTurn()) return toast(thinking ? "The computer is thinking…" : "Not your turn");
+  if (!myTurn()) return toast(thinking ? "The computer is thinking…" : session.online ? `It's ${session.online.oppName}'s move` : "Not your turn");
   const r = game.play(x, y);
   if (!r.ok) return toast(r.error);
   playStone(r.captured.length);
@@ -245,6 +263,11 @@ function onPoint(x: number, y: number) {
 function afterMove() {
   const s = session!;
   s.moves = game.moves.slice();
+  const last = game.moves[game.moves.length - 1];
+  if (s.online && last && last.color === humanColor()) {
+    const n = game.moves.length - 1;
+    netSend(last.type === "pass" ? { t: "move", n, pass: true } : { t: "move", n, x: last.x, y: last.y });
+  }
   if (game.bothPassed) void enterScoring();
   saveSession();
   render();
@@ -253,7 +276,7 @@ function afterMove() {
 
 async function maybeAiMove() {
   const s = session;
-  if (!s || s.phase !== "playing" || game.toMove !== s.aiColor) return;
+  if (!s || s.online || s.phase !== "playing" || game.toMove !== s.aiColor) return;
   const id = ++aiRequest;
   thinking = true;
   render();
@@ -291,12 +314,16 @@ async function enterScoring() {
   const s = session!;
   s.phase = "scoring";
   s.dead = [];
+  if (s.online) { s.online.myAccepted = false; s.online.theirAccepted = false; }
   if (usingPad) cursor = firstStone() ?? cursor;
+  // Online, the host suggests the dead stones and the guest receives them.
+  if (s.online?.role === "guest") return;
   const id = ++aiRequest;
   try {
     const dead = await engine.deadStones(game);
     if (id !== aiRequest || session !== s || s.phase !== "scoring") return;
     s.dead = dead;
+    if (s.online) netSend({ t: "dead", dead });
     saveSession();
     render();
   } catch { /* mark by hand */ }
@@ -316,6 +343,7 @@ function doPass() {
 function doUndo() {
   const s = session;
   if (!s || (s.phase !== "playing" && s.phase !== "scoring")) return;
+  if (s.online) return askUndo();
   const human = humanColor();
   if (!game.moves.some((m) => m.color === human)) return toast("Nothing to undo");
   aiRequest++;
@@ -339,6 +367,7 @@ async function doResign() {
   thinking = false;
   s.result = { winner: s.aiColor, reason: "resign" };
   s.phase = "over";
+  if (s.online) { s.online.resignedBy = humanColor(); netSend({ t: "resign", color: humanColor() }); }
   finishGame(s);
   render();
 }
@@ -346,6 +375,12 @@ async function doResign() {
 function acceptScore() {
   const s = session;
   if (!s || s.phase !== "scoring") return;
+  if (s.online) {
+    s.online.myAccepted = true;
+    netSend({ t: "accept", dead: s.dead });
+    saveSession();
+    return maybeFinishOnlineScore();
+  }
   const score = game.score(new Set(s.dead));
   s.result = { winner: score.winner, reason: "score", score };
   s.phase = "over";
@@ -354,9 +389,11 @@ function acceptScore() {
   if (usingPad) focusFirst($("over"));
 }
 
-function resumePlay() {
+function resumePlay(fromFriend = false) {
   const s = session;
   if (!s || s.phase !== "scoring") return;
+  if (s.online && !fromFriend) netSend({ t: "resume" });
+  if (s.online && fromFriend) toast(`${s.online.oppName} wants to keep playing.`);
   aiRequest++;
   s.phase = "playing";
   s.dead = [];
@@ -379,6 +416,7 @@ async function saveToHistory(s: Session): Promise<string | null> {
   try {
     const rec = await matches.addGame({
       date: Date.now(), settings: s.settings, aiColor: s.aiColor, level: s.level,
+      ...(s.online ? { opponent: s.online.oppName } : {}),
       winner: s.result.winner, reason: s.result.reason,
       margin: s.result.reason === "score" ? Math.abs(s.result.score.margin) : null,
       moveCount: s.moves.length, moves: matches.encodeMoves(s.moves),
@@ -407,6 +445,7 @@ function startGame(fromPrefs = true) {
   }
   aiRequest++;
   thinking = false;
+  leaveOnline();
   session = { settings, moves: [], phase: "playing", dead: [], result: null, aiColor: other(human), level: p.level };
   game = new Game(settings);
   cursor = [Math.floor(settings.size / 2), Math.floor(settings.size / 2)];
@@ -421,6 +460,7 @@ function continueGame() {
   catch { session = null; saveSession(); return show("home"); }
   if (session.phase === "playing" && game.bothPassed) game.consecutivePasses = 0;
   cursor = [Math.floor(game.size / 2), Math.floor(game.size / 2)];
+  if (session.online) openLink(session.online.code, session.online.role, session.online.token);
   show("game");
   void maybeAiMove();
 }
@@ -506,7 +546,7 @@ async function applyKeep(dir: number) {
 }
 
 function renderHome() {
-  $("continue").hidden = !(session && session.phase !== "over" && session.moves.length > 0);
+  $("continue").hidden = !(session && session.phase !== "over" && (session.moves.length > 0 || !!session.online));
   renderCyclers();
   renderHomeNote();
 }
@@ -550,8 +590,8 @@ function renderGame() {
   const levelShort = lv.profile ? lv.id.replace("k", " kyu").replace("d", " dan") : "Full";
   for (const c of [BLACK, WHITE] as Color[]) {
     const el = $(c === BLACK ? "p-black" : "p-white");
-    el.querySelector(".pname")!.textContent = c === s.aiColor ? `CPU ${levelShort}` : "You";
-    el.title = c === s.aiColor ? `Computer: ${lv.label}` : "You";
+    el.querySelector(".pname")!.textContent = c === s.aiColor ? (s.online ? s.online.oppName : `CPU ${levelShort}`) : "You";
+    el.title = c === s.aiColor ? (s.online ? `${s.online.oppName} (online)` : `Computer: ${lv.label}`) : "You";
     const caps = game.captures[c];
     el.querySelector(".caps")!.textContent = caps ? `+${caps}` : "";
     el.classList.toggle("turn", s.phase === "playing" && game.toMove === c);
@@ -567,9 +607,18 @@ function renderGame() {
   $("scoring").hidden = s.phase !== "scoring";
   if (s.phase === "scoring") renderScoreTable(game.score(new Set(s.dead)));
   $("over").hidden = s.phase !== "over";
+  $("rematch").hidden = !!s.online;
+  $("to-home").textContent = s.online ? "Home" : "New game";
+  const net = $("net");
+  net.hidden = !s.online || s.phase === "over";
+  if (s.online) {
+    const [cls, text] = netLabel(netStatus, s.online.oppName);
+    net.className = `net ${cls}`;
+    net.textContent = text;
+  }
   $("controls").hidden = s.phase !== "playing";
   $<HTMLButtonElement>("pass").disabled = !myTurn();
-  $<HTMLButtonElement>("undo").disabled = thinking || !game.moves.some((m) => m.color === humanColor());
+  $<HTMLButtonElement>("undo").disabled = thinking || (s.online ? !canAskUndo() : !game.moves.some((m) => m.color === humanColor()));
 
   const hints = $("pad-hints");
   hints.hidden = !usingPad;
@@ -585,6 +634,21 @@ function renderGame() {
 
 function statusText(): string {
   const s = session!;
+  if (s.online) {
+    const opp = s.online.oppName;
+    if (s.phase === "over" && s.result) {
+      const youWon = s.result.winner === humanColor();
+      if (s.result.reason === "resign") return youWon ? `You win (${opp} resigned)` : `${opp} wins by resignation`;
+      if (s.result.winner === null) return "Draw";
+      return `${youWon ? "You win" : `${opp} wins`} by ${Math.abs(s.result.score.margin)}`;
+    }
+    if (s.phase === "scoring") {
+      if (s.online.myAccepted && !s.online.theirAccepted) return `Waiting for ${opp} to accept`;
+      if (s.online.theirAccepted && !s.online.myAccepted) return `${opp} accepted. Check the dead stones, then accept`;
+      return "Game over. Mark dead stones, then both accept.";
+    }
+    return game.toMove === humanColor() ? "Your move" : `${opp}'s move`;
+  }
   if (s.phase === "over" && s.result) {
     const youWon = s.result.winner === humanColor();
     if (s.result.reason === "resign") return youWon ? "You win (the computer resigned)" : "Computer wins by resignation";
@@ -1238,9 +1302,14 @@ function moveFocus(dir: "up" | "down" | "left" | "right") {
     const bx = b.left + b.width / 2, by = b.top + b.height / 2;
     const dx = bx - ax, dy = by - ay;
     const along = dir === "left" ? -dx : dir === "right" ? dx : dir === "up" ? -dy : dy;
-    const across = dir === "left" || dir === "right" ? Math.abs(dy) : Math.abs(dx);
     if (along <= 2) continue;
-    const score = along + across * 2.5;
+    // Sideways distance: the gap between the two boxes (0 when they overlap), so a
+    // wide button directly below beats a narrower one that happens to be centred.
+    const across = dir === "left" || dir === "right"
+      ? Math.max(0, b.top - a.bottom, a.top - b.bottom)
+      : Math.max(0, b.left - a.right, a.left - b.right);
+    const centre = dir === "left" || dir === "right" ? Math.abs(dy) : Math.abs(dx);
+    const score = along + across * 2.5 + centre * 0.1;
     if (score < bestScore) { bestScore = score; best = el; }
   }
   if (best) { best.focus({ preventScroll: true }); best.scrollIntoView({ block: "nearest" }); }
@@ -1344,13 +1413,15 @@ function goBack() {
   if (view === "history") return show("home");
   if (view === "puzzles") return puzzlesBack();
   if (view === "lessons") return lessonsBack();
-  if (view === "game" && session?.phase === "over") return show("home");
+  if (view === "friend") return friendBack();
+  if (view === "game" && session?.phase === "over") { if (session.online) leaveOnline(); return show("home"); }
 }
 
 function openMenu() {
   if (view !== "game" || !session) return;
   $<HTMLButtonElement>("m-pass").disabled = !myTurn();
-  $<HTMLButtonElement>("m-undo").disabled = thinking || !game.moves.some((m) => m.color === humanColor());
+  $<HTMLButtonElement>("m-undo").disabled = thinking || (session.online ? !canAskUndo() : !game.moves.some((m) => m.color === humanColor()));
+  $("m-new").textContent = session.online ? "Leave game" : "New game";
   $<HTMLButtonElement>("m-resign").disabled = session.phase === "over";
   openOverlay("menu");
   focusFirst($("menu"), "#m-resume");
@@ -1363,7 +1434,7 @@ history.pushState({ pocket: true }, "");
 window.addEventListener("popstate", () => {
   history.pushState({ pocket: true }, "");
   if (padBackJustPressed()) return; // the controller's B already handled this
-  if (topOverlay() || view === "settings" || view === "review" || view === "history" || view === "puzzles" || view === "lessons" || (view === "game" && session?.phase === "over")) goBack();
+  if (topOverlay() || view === "settings" || view === "review" || view === "history" || view === "puzzles" || view === "lessons" || view === "friend" || (view === "game" && session?.phase === "over")) goBack();
   else if (view === "game") openMenu();
 });
 
@@ -1374,6 +1445,25 @@ $("open-settings").onclick = openSettings;
 $("open-history").onclick = () => openHistory();
 $("open-puzzles").onclick = () => void openPuzzles();
 $("open-lessons").onclick = () => openLessons();
+$("open-friend").onclick = () => openFriend();
+$("fr-back").onclick = () => friendBack();
+$("fr-host").onclick = () => hostGame();
+$("fr-join").onclick = () => { friendMode = "joining"; joinError = ""; renderFriend(); if (usingPad) focusFirst($("friend"), "#fr-keys button"); };
+$("fr-cancel").onclick = () => friendBack();
+$("fr-share").onclick = () => void shareCode();
+$("fr-join-go").onclick = () => joinGame();
+$<HTMLInputElement>("fr-code-input").addEventListener("input", (e) => {
+  const el = e.target as HTMLInputElement;
+  joinCode = cleanCode(el.value).slice(0, 5);
+  joinError = "";
+  renderFriend();
+});
+$<HTMLInputElement>("fr-code-input").addEventListener("keydown", (e) => { if (e.key === "Enter") joinGame(); });
+$<HTMLInputElement>("fr-name").addEventListener("change", (e) => {
+  myName = cleanName((e.target as HTMLInputElement).value) || myName;
+  store.set("pocket.name", myName);
+  renderFriend();
+});
 $("pz-back").onclick = () => puzzlesBack();
 $("ls-back").onclick = () => lessonsBack();
 $("pz-start").onclick = () => startPuzzles(pz.due);
@@ -1401,15 +1491,21 @@ $("pass").onclick = doPass;
 $("undo").onclick = doUndo;
 $("menu-btn").onclick = openMenu;
 $("accept").onclick = acceptScore;
-$("resume").onclick = resumePlay;
+$("resume").onclick = () => resumePlay();
 $("rematch").onclick = () => startGame();
-$("to-home").onclick = () => show("home");
+$("to-home").onclick = () => { if (session?.online) leaveOnline(); show("home"); };
 $("m-resume").onclick = closeMenu;
 $("m-pass").onclick = () => { closeMenu(); doPass(); };
 $("m-undo").onclick = () => { closeMenu(); doUndo(); };
 $("m-resign").onclick = () => { closeMenu(); void doResign(); };
 $("m-new").onclick = async () => {
   closeMenu();
+  if (session?.online && session.phase !== "over") {
+    if (!(await confirmBox(`Leave this game? ${session.online.oppName} can wait for you: come back with Continue on the home screen.`))) return;
+    link?.close();
+    link = null;
+    return show("home");
+  }
   if (session && session.phase !== "over" && session.moves.length && !(await confirmBox("Leave this game? It will be lost."))) return;
   aiRequest++;
   thinking = false;
@@ -1467,7 +1563,7 @@ function historyResult(g: HistoryGame): { text: string; won: boolean | null } {
   const you = other(g.aiColor);
   if (g.winner === null) return { text: "Draw", won: null };
   const won = g.winner === you;
-  if (g.reason === "resign") return { text: won ? "Won · CPU resigned" : "Lost · resigned", won };
+  if (g.reason === "resign") return { text: won ? `Won · ${g.opponent ? "they" : "CPU"} resigned` : "Lost · resigned", won };
   return { text: `${won ? "Won" : "Lost"} by ${g.margin}`, won };
 }
 
@@ -1492,7 +1588,7 @@ async function openHistory() {
     const acc = g.accuracy ? `${g.accuracy.you}% accuracy`
       : g.reviewed ? `Review ${Math.round((g.reviewed / (g.moveCount + 1)) * 100)}% done` : "Not reviewed";
     b.innerHTML = `<span class="h-top"><span class="h-res ${r.won === null ? "" : r.won ? "won" : "lost"}">${r.text}</span><span class="h-date">${fmtDate(g.date)}</span></span>`
-      + `<span class="h-sub">${n}×${n} · vs ${levelName(g.level)} · ${g.moveCount} moves · ${acc}</span>`;
+      + `<span class="h-sub">${n}×${n} · vs ${g.opponent ? escapeHtml(g.opponent) : levelName(g.level)} · ${g.moveCount} moves · ${acc}</span>`;
     const src = () => ({ id: g.id, settings: g.settings, moves: matches.decodeMoves(g.moves), aiColor: g.aiColor, level: g.level });
     b.onclick = () => void openReviewFor(src(), "history");
     const preview = () => { try { historyPreview = new Game(g.settings, src().moves); renderBoard(); } catch { /* ignore */ } };
@@ -1957,3 +2053,437 @@ function renderLessons() {
 
 // Puzzle badge on the home screen.
 void refreshPuzzleCount();
+
+// ---------- Playing a friend online ----------
+let myName = cleanName(store.get<string>("pocket.name") ?? "") || defaultName();
+store.set("pocket.name", myName);
+let link: GameLink | null = null;
+let netStatus: LinkStatus = "connecting";
+let netError: LinkError | undefined;
+let friendMode: "menu" | "hosting" | "joining" = "menu";
+let pendingHost: { code: string; token: string; settings: GameSettings; hostColor: Color } | null = null;
+let joinCode = "";
+let joinError = "";
+let pendingUndo: number | null = null;
+
+function netSend(m: Msg) { link?.send(m); }
+
+/** Is the current session the online game this link is for? */
+function onlineSession(): Session | null {
+  return session?.online && link && session.online.code === link.code ? session : null;
+}
+
+function openLink(code: string, role: Role, token: string) {
+  link?.close();
+  netStatus = "connecting";
+  netError = undefined;
+  const l = new GameLink({
+    code, role, token,
+    // For testing against a local matchmaker.
+    url: store.get<string>("pocket.matchmaker") ?? undefined,
+    onMessage: (d) => { if (link === l) onNetMessage(d); },
+    onStatus: (st, detail) => { if (link === l) onNetStatus(st, detail); },
+  });
+  link = l;
+  l.start();
+}
+
+/** Leave the online game for good (after it's over, or when starting another game). */
+function leaveOnline() {
+  if (!link) return;
+  netSend({ t: "bye" });
+  const l = link;
+  link = null;
+  // Give the goodbye a moment to go out; the host also closes the room.
+  setTimeout(() => l.close(l.role === "host"), 300);
+}
+
+function netLabel(st: LinkStatus, opp: string): [string, string] {
+  switch (st) {
+    case "direct": return ["ok", "Connected"];
+    case "relay": return ["ok", "Connected (through the server)"];
+    case "waiting": return ["warn", `Waiting for ${opp} to come back…`];
+    case "linking":
+    case "connecting": return ["warn", "Connecting…"];
+    case "offline": return ["bad", "Connection lost. Reconnecting…"];
+    default: return ["bad", "Disconnected"];
+  }
+}
+
+function onNetStatus(st: LinkStatus, detail?: LinkError) {
+  netStatus = st;
+  netError = detail;
+  if (st === "direct" || st === "relay") greet();
+  if (st === "error") {
+    if (friendMode === "hosting" && detail === "in-use" && pendingHost && !session?.online) {
+      // Someone else has this code: pick another.
+      return hostGame();
+    }
+    if (view === "game" && session?.online) {
+      toast(detail === "ended" ? "This online game was closed." : "Couldn't reconnect to this game.", 5000);
+    }
+  }
+  if (view === "friend") renderFriend();
+  if (view === "game") renderGame();
+}
+
+/** First thing after connecting: share our state, or say hello if we have no game yet. */
+function greet() {
+  const s = onlineSession();
+  if (s) return sendState(s);
+  if (link?.role === "guest") netSend({ t: "hello", v: PROTOCOL, name: myName });
+}
+
+function sendState(s: Session) {
+  const o = s.online!;
+  const hostColor = o.role === "host" ? humanColor() : s.aiColor;
+  netSend({
+    t: "state", v: PROTOCOL, name: myName, settings: s.settings, hostColor,
+    moves: matches.encodeMoves(s.moves), phase: s.phase, dead: s.dead,
+    accepted: o.myAccepted, resignedBy: o.resignedBy,
+  });
+}
+
+function newOnlineSession(settings: GameSettings, myColor: Color, role: Role, code: string, token: string, oppName: string): Session {
+  return {
+    settings, moves: [], phase: "playing", dead: [], result: null, aiColor: other(myColor), level: "online",
+    online: { code, role, token, oppName, myAccepted: false, theirAccepted: false, resignedBy: null },
+  };
+}
+
+function beginOnline(s: Session) {
+  aiRequest++;
+  thinking = false;
+  session = s;
+  game = new Game(s.settings, s.moves);
+  cursor = [Math.floor(game.size / 2), Math.floor(game.size / 2)];
+  pendingHost = null;
+  friendMode = "menu";
+  saveSession();
+  show("game");
+  rumble("right");
+  toast(`Playing ${s.online!.oppName}. You're ${colorName(humanColor())}.`, 4000);
+}
+
+function onNetMessage(raw: unknown) {
+  if (!isMsg(raw) || !link) return;
+  const m = raw;
+  const s = onlineSession();
+  const opp = s?.online?.oppName ?? "Your friend";
+  switch (m.t) {
+    case "hello": {
+      if (link.role !== "host") return;
+      const name = cleanName(m.name) || "Friend";
+      if (s) { s.online!.oppName = name; saveSession(); return sendState(s); }
+      if (!pendingHost || pendingHost.code !== link.code) return;
+      const p = pendingHost;
+      const ns = newOnlineSession(p.settings, p.hostColor, "host", p.code, p.token, name);
+      netSend({ t: "start", v: PROTOCOL, name: myName, settings: p.settings, hostColor: p.hostColor });
+      return beginOnline(ns);
+    }
+    case "start": {
+      if (link.role !== "guest") return;
+      if (s) return sendState(s);
+      const ns = newOnlineSession(m.settings, other(m.hostColor), "guest", link.code, tokenFor(link.code), cleanName(m.name) || "Friend");
+      return beginOnline(ns);
+    }
+    case "state": return applyState(m);
+    case "state?": if (s) sendState(s); return;
+    case "move": {
+      if (!s || s.phase !== "playing") return;
+      if (m.n < game.moves.length) return; // already have it
+      if (m.n > game.moves.length || game.toMove !== s.aiColor) return netSend({ t: "state?" });
+      if (m.pass) {
+        if (!game.pass(s.aiColor).ok) return netSend({ t: "state?" });
+        toast(`${opp} passed.`);
+      } else {
+        const r = game.play(m.x ?? -1, m.y ?? -1, s.aiColor);
+        if (!r.ok) return netSend({ t: "state?" });
+        playStone(r.captured.length);
+      }
+      return afterMove();
+    }
+    case "resign": {
+      if (!s || s.phase === "over") return;
+      s.online!.resignedBy = m.color;
+      s.result = { winner: other(m.color), reason: "resign" };
+      s.phase = "over";
+      finishGame(s);
+      toast(`${opp} resigned.`);
+      return render();
+    }
+    case "dead": {
+      if (!s || s.phase !== "scoring") return;
+      s.dead = m.dead.filter((p) => Number.isInteger(p) && p >= 0 && p < game.size * game.size);
+      s.online!.myAccepted = false;
+      s.online!.theirAccepted = false;
+      saveSession();
+      return render();
+    }
+    case "accept": {
+      if (!s || s.phase !== "scoring") return;
+      if (!sameSet(m.dead, s.dead)) {
+        s.dead = m.dead.slice();
+        s.online!.myAccepted = false;
+        toast(`${opp} accepted with different dead stones. Check them, then accept.`, 5000);
+      }
+      s.online!.theirAccepted = true;
+      saveSession();
+      return maybeFinishOnlineScore();
+    }
+    case "resume": return resumePlay(true);
+    case "undo?": return void answerUndo(m.n);
+    case "undo!": {
+      if (!s || pendingUndo !== m.n) return;
+      pendingUndo = null;
+      if (!m.ok) { toast(`${opp} said no to the undo.`); return renderGame(); }
+      if (game.moves.length === m.n) takeBack();
+      toast("Move taken back.");
+      return;
+    }
+    case "bye": if (s && s.phase === "over") toast(`${opp} left.`); return;
+  }
+}
+
+/** Bring our game in line with the other side's after a (re)connection. */
+function applyState(m: Extract<Msg, { t: "state" }>) {
+  if (!link) return;
+  let s = onlineSession();
+  if (!s) {
+    if (link.role !== "guest") return;
+    s = newOnlineSession(m.settings, other(m.hostColor), "guest", link.code, tokenFor(link.code), cleanName(m.name) || "Friend");
+    beginOnline(s);
+  }
+  const o = s.online!;
+  o.oppName = cleanName(m.name) || o.oppName;
+  const theirs = matches.decodeMoves(m.moves);
+  if (mergeMoves(s.moves, theirs, o.role === "host") === "adopt") {
+    try {
+      game = new Game(s.settings, theirs);
+      s.moves = theirs;
+      if (s.phase === "over") { /* keep our finished game */ }
+      else if (game.bothPassed && s.phase === "playing") { s.phase = "scoring"; s.dead = []; }
+      else if (!game.bothPassed && s.phase === "scoring") { s.phase = "playing"; s.dead = []; }
+    } catch { netSend({ t: "state?" }); }
+  }
+  if (s.phase !== "over") {
+    if (m.phase === "over" && m.resignedBy) {
+      o.resignedBy = m.resignedBy;
+      s.result = { winner: other(m.resignedBy), reason: "resign" };
+      s.phase = "over";
+      finishGame(s);
+    } else if (m.phase === "over") {
+      // They finished scoring (we must have missed their last accept).
+      s.dead = m.dead.slice();
+      s.phase = "scoring";
+      o.myAccepted = true;
+      o.theirAccepted = true;
+      maybeFinishOnlineScore();
+    } else if (m.phase === "scoring" && s.phase === "scoring") {
+      if (!sameSet(m.dead, s.dead) && o.role === "guest") { s.dead = m.dead.slice(); o.myAccepted = false; }
+      o.theirAccepted = m.accepted && sameSet(m.dead, s.dead);
+      maybeFinishOnlineScore();
+    } else if (m.phase === "playing" && s.phase === "scoring" && !game.bothPassed) {
+      s.phase = "playing";
+      s.dead = [];
+    }
+  }
+  saveSession();
+  render();
+}
+
+function maybeFinishOnlineScore() {
+  const s = session;
+  if (!s?.online || s.phase !== "scoring") return render();
+  if (s.online.myAccepted && s.online.theirAccepted) {
+    const score = game.score(new Set(s.dead));
+    s.result = { winner: score.winner, reason: "score", score };
+    s.phase = "over";
+    finishGame(s);
+    if (usingPad) focusFirst($("over"));
+  }
+  render();
+}
+
+/** Online undo: you may take back your last move until your friend replies to it. */
+function canAskUndo() {
+  const s = session;
+  if (!s?.online || s.phase !== "playing" || pendingUndo !== null) return false;
+  const last = game.moves[game.moves.length - 1];
+  return !!last && last.color === humanColor();
+}
+function askUndo() {
+  const s = session!;
+  if (!canAskUndo()) return toast("You can only take back your last move, before your friend replies.");
+  if (!link?.connected) return toast("Not connected right now.");
+  pendingUndo = game.moves.length;
+  netSend({ t: "undo?", n: pendingUndo });
+  toast(`Asked ${s.online!.oppName} to let you take back your move…`);
+  renderGame();
+}
+async function answerUndo(n: number) {
+  const s = onlineSession();
+  const last = game.moves[game.moves.length - 1];
+  if (!s || s.phase !== "playing" || n !== game.moves.length || !last || last.color !== s.aiColor) {
+    return netSend({ t: "undo!", n, ok: false });
+  }
+  const ok = await confirmBox(`${s.online!.oppName} wants to take back their last move. Allow it?`);
+  if (ok && game.moves.length === n) takeBack();
+  netSend({ t: "undo!", n, ok: ok && game.moves.length === n - 1 });
+}
+function takeBack() {
+  const s = session!;
+  game = game.undone(1);
+  s.moves = game.moves.slice();
+  saveSession();
+  render();
+}
+
+// ----- The Play a friend screen -----
+function tokenFor(code: string): string {
+  const all = store.get<Record<string, string>>("pocket.tokens") ?? {};
+  if (!all[code]) {
+    all[code] = newToken();
+    // Keep the list short.
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 20))) delete all[k];
+    store.set("pocket.tokens", all);
+  }
+  return all[code];
+}
+
+function openFriend(mode: typeof friendMode = "menu") {
+  friendMode = mode;
+  joinError = "";
+  show("friend");
+  renderFriend();
+  if (usingPad) focusFirst($("friend"), mode === "joining" ? "#fr-keys button" : "#fr-host");
+}
+
+function friendBack() {
+  if (friendMode === "hosting") {
+    link?.close(true);
+    link = null;
+    pendingHost = null;
+    friendMode = "menu";
+    renderFriend();
+    if (usingPad) focusFirst($("friend"), "#fr-host");
+    return;
+  }
+  if (friendMode === "joining") {
+    if (link && !session?.online) { link.close(); link = null; }
+    friendMode = "menu";
+    renderFriend();
+    if (usingPad) focusFirst($("friend"), "#fr-join");
+    return;
+  }
+  show("home");
+}
+
+function hostGame() {
+  const p = prefs;
+  const settings = normalizeSettings({
+    size: p.size as 9 | 13 | 19, rules: p.rules, handicap: p.handicap,
+    komi: p.komi ?? defaultKomi(p.rules, p.handicap),
+  });
+  const color = p.color === "random" ? (Math.random() < 0.5 ? "black" : "white") : p.color;
+  const code = newCode();
+  pendingHost = { code, token: tokenFor(code), settings, hostColor: color === "white" ? WHITE : BLACK };
+  friendMode = "hosting";
+  openLink(code, "host", pendingHost.token);
+  renderFriend();
+  if (usingPad) focusFirst($("friend"), "#fr-share");
+}
+
+function joinGame() {
+  const code = cleanCode(joinCode);
+  if (!validCode(code)) { joinError = "Codes are 5 letters and numbers, like K7P4X."; return renderFriend(); }
+  joinError = "";
+  openLink(code, "guest", tokenFor(code));
+  renderFriend();
+}
+
+function inviteUrl(code: string) {
+  const u = new URL(document.baseURI);
+  u.search = `?join=${code}`;
+  u.hash = "";
+  return u.toString();
+}
+
+async function shareCode() {
+  if (!pendingHost) return;
+  const url = inviteUrl(pendingHost.code);
+  const text = `Play Go with me in Go Pocket! Code: ${pendingHost.code}`;
+  try {
+    if (navigator.share) { await navigator.share({ title: "Go Pocket", text, url }); return; }
+  } catch { /* cancelled; fall back to copying */ }
+  try { await navigator.clipboard.writeText(`${text}\n${url}`); toast("Invite link copied."); }
+  catch { toast(`Tell your friend the code: ${pendingHost.code}`, 5000); }
+}
+
+const JOIN_ERRORS: Partial<Record<LinkError, string>> = {
+  "no-game": "No game with that code. Check it with your friend; their Play a friend screen must still be open.",
+  full: "That game already has two players.",
+  ended: "That game has finished.",
+  unreachable: "Couldn't reach the Go Pocket server. Check your internet connection.",
+};
+
+function renderFriend() {
+  $("fr-menu").hidden = friendMode !== "menu";
+  $("fr-hosting").hidden = friendMode !== "hosting";
+  $("fr-joining").hidden = friendMode !== "joining";
+  if (friendMode === "menu") {
+    const nameEl = $<HTMLInputElement>("fr-name");
+    if (document.activeElement !== nameEl) nameEl.value = myName;
+    const size = prefs.size, komi = prefs.komi ?? defaultKomi(prefs.rules, prefs.handicap);
+    const col = prefs.color === "random" ? "a random colour" : prefs.color === "white" ? "White" : "Black";
+    $("fr-settings").textContent = `If you host: ${size}×${size}, ${prefs.rules === "chinese" ? "Chinese" : "Japanese"} rules, komi ${komi}${prefs.handicap ? `, ${prefs.handicap} handicap` : ""}, and you play ${col}. Change these on the home screen.`;
+  } else if (friendMode === "hosting") {
+    const code = pendingHost?.code ?? "";
+    $("fr-code").textContent = code;
+    $("fr-host-status").textContent =
+      netStatus === "connecting" || netStatus === "offline" ? "Connecting to the server…"
+        : netStatus === "error" ? (netError === "unreachable" ? JOIN_ERRORS.unreachable! : "Something went wrong. Go back and host again.")
+        : "Waiting for your friend to join…";
+  } else {
+    const input = $<HTMLInputElement>("fr-code-input");
+    if (document.activeElement !== input) input.value = joinCode;
+    const keys = $("fr-keys");
+    if (!keys.childElementCount) {
+      for (const ch of "ABCDEFGHJKLMNPQRSTUVWXYZ23456789") {
+        const b = document.createElement("button");
+        b.textContent = ch;
+        b.dataset.nav = "";
+        b.onclick = () => { if (joinCode.length < 5) joinCode += ch; joinError = ""; renderFriend(); };
+        keys.appendChild(b);
+      }
+      const del = document.createElement("button");
+      del.textContent = "⌫";
+      del.className = "wide-key";
+      del.dataset.nav = "";
+      del.setAttribute("aria-label", "Delete");
+      del.onclick = () => { joinCode = joinCode.slice(0, -1); joinError = ""; renderFriend(); };
+      keys.appendChild(del);
+    }
+    const connecting = !!link && link.role === "guest" && !session?.online && link.code === joinCode && netStatus !== "error";
+    $<HTMLButtonElement>("fr-join-go").disabled = joinCode.length !== 5 || connecting;
+    const st = $("fr-join-status");
+    st.textContent = joinError
+      || (link && link.role === "guest" && netStatus === "error" ? JOIN_ERRORS[netError!] ?? "Couldn't join that game." : "")
+      || (connecting ? "Connecting…" : "");
+  }
+}
+
+// Opened from an invite link (…?join=CODE): go straight to joining.
+{
+  const q = new URLSearchParams(location.search);
+  const code = cleanCode(q.get("join") ?? "");
+  if (code) {
+    history.replaceState(history.state, "", location.pathname);
+    if (validCode(code)) { joinCode = code; openFriend("joining"); }
+  }
+}
+
+function escapeHtml(t: string) {
+  return t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+}

@@ -225,3 +225,16 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .o-mark { fill: none; stroke: var(--danger); stroke-width: 0.07; pointer-events: none; }
 .pad-only:empty { display: none; }
 #pz-hints, #ls-hints { margin-top: auto; }
+
+/* Play a friend */
+.field { display: flex; flex-direction: column; gap: .25em; }
+.field input, .code-input { font: inherit; color: var(--text, #eee); background: #2b2925; border: 1px solid #45413a; border-radius: 9px; padding: .45em .6em; }
+.big-code { font-size: 2.4em; font-weight: 800; letter-spacing: .25em; text-align: center; padding: .2em 0 .1em .25em; font-variant-numeric: tabular-nums; }
+.code-input { font-size: 1.5em; font-weight: 800; letter-spacing: .3em; text-align: center; text-transform: uppercase; }
+.code-keys { display: grid; grid-template-columns: repeat(11, 1fr); gap: .25em; }
+.code-keys button { padding: .3em 0; min-width: 0; font-weight: 700; }
+.code-keys .wide-key { grid-column: span 3; }
+.net { margin: -.2em 0 0; font-size: .78em; }
+.net::before { content: "●"; margin-right: .35em; }
+.net.ok::before { color: #5fc28b; } .net.warn::before { color: #e0b44c; } .net.bad::before { color: var(--danger); }
+.net.bad, .net.warn { color: var(--muted); }

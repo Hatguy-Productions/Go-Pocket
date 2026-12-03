@@ -15,6 +15,8 @@ export interface HistoryGame {
   settings: GameSettings;
   aiColor: Color;
   level: string;
+  /** For games against a friend online: their name. */
+  opponent?: string;
   /** Who won (null = draw) and how. */
   winner: Color | null;
   reason: "resign" | "score";
