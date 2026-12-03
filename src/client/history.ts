@@ -18,6 +18,8 @@ export interface HistoryGame {
   level: string;
   /** For games against a friend online: their name. */
   opponent?: string;
+  /** Two players on this device. */
+  local?: boolean;
   /** Who won (null = draw) and how. */
   winner: Color | null;
   reason: "resign" | "score";

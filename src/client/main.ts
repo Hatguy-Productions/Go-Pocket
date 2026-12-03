@@ -9,6 +9,8 @@ import {
 } from "./sound.js";
 import { BOARD_STYLES, STONE_STYLES, getStyle, setStyle, applyStyle, stoneDefs, drawStone } from "./styles.js";
 import { AiEngine, SimpleEngine, AI_LEVELS, DEFAULT_LEVEL, findLevel } from "./engine.js";
+/** The "Opponent" choice for two people sharing the device. */
+const LOCAL = "local";
 import { NETWORKS, NetworkId, isDownloaded, downloadNetwork, deleteNetwork, networkUrl, storageEstimate } from "./networks.js";
 import { startInput, PadButton, getSwapAB, setSwapAB, padBackJustPressed } from "./gamepad.js";
 import { TurnAnalysis, MoveReview, Candidate, Point, VERDICT_LABEL, reviewMove, accuracyFor, dropIllegalCandidates } from "../shared/review.js";
@@ -50,6 +52,8 @@ interface Session {
   historyId?: string;
   /** Set for games against a friend online (aiColor is then the friend's colour). */
   online?: OnlineInfo;
+  /** Two players taking turns on this device. */
+  local?: boolean;
 }
 interface OnlineInfo {
   code: string;
@@ -75,6 +79,15 @@ let aiRequest = 0;
 let cursor: [number, number] = [9, 9];
 let usingPad = false;
 let showCoords = store.get<boolean>("pocket.coords") ?? false;
+/** Move numbers on stones in game review: off, the last 10 moves, or every move. */
+type MoveNums = "off" | "last" | "all";
+let moveNums: MoveNums = store.get<MoveNums>("pocket.movenums") ?? "off";
+const MOVENUM_LABEL: Record<MoveNums, string> = { off: "Off", last: "Last 10 moves", all: "All moves" };
+function cycleMoveNums() {
+  moveNums = moveNums === "off" ? "last" : moveNums === "last" ? "all" : "off";
+  store.set("pocket.movenums", moveNums);
+  renderBoard();
+}
 let hover: [number, number] | null = null;
 /** How many finished games Match history keeps (oldest are dropped first). */
 const KEEP_OPTIONS = [50, 100, 200, 500, 1000];
@@ -191,11 +204,33 @@ function renderBoard() {
       svg("rect", { x: x - 0.14, y: y - 0.14, width: 0.28, height: 0.28, class: owner === BLACK ? "b-terr-black" : "b-terr-white" }, root);
     }
   }
+  // Move numbers (game review only): the move that put each stone there.
+  const pvShown = view === "review" && review?.showPv;
+  const numbered = new Set<number>();
+  if (view === "review" && moveNums !== "off" && !pvShown && g.moves.length) {
+    const from = moveNums === "last" ? Math.max(0, g.moves.length - 10) : 0;
+    const at = new Map<number, number>();
+    g.moves.forEach((mv, i) => { if (mv.type === "play") at.set(g.idx(mv.x, mv.y), i + 1); });
+    for (const [p, num] of at) {
+      if (num <= from || g.board[p] === EMPTY || dead.has(p)) continue;
+      const [x, y] = g.xy(p);
+      numbered.add(p);
+      svg("text", {
+        x, y, class: "b-num", "font-size": num >= 100 ? 0.38 : 0.48,
+        fill: g.board[p] === BLACK ? "#f4f1ea" : "#1b1a18",
+      }, root).textContent = String(num);
+    }
+  }
   if (view === "review" && review) drawReviewOverlay(root, g);
   if (practiceView) practice!.overlay?.(root, g);
   const last = g.moves[g.moves.length - 1];
-  if (last && last.type === "play" && g.at(last.x, last.y) !== EMPTY && !(view === "review" && review?.showPv)) {
-    svg("circle", { cx: last.x, cy: last.y, r: 0.22, class: "b-last", stroke: g.at(last.x, last.y) === BLACK ? "#fff" : "#000" }, root);
+  if (last && last.type === "play" && g.at(last.x, last.y) !== EMPTY && !pvShown) {
+    // With numbers showing, mark the last move by colouring its number instead of a ring.
+    if (numbered.has(g.idx(last.x, last.y))) {
+      svg("circle", { cx: last.x, cy: last.y, r: 0.47, class: "b-last-num" }, root);
+    } else {
+      svg("circle", { cx: last.x, cy: last.y, r: 0.22, class: "b-last", stroke: g.at(last.x, last.y) === BLACK ? "#fff" : "#000" }, root);
+    }
   }
   // Ghost stone (mouse hover or controller cursor) and the controller cursor box.
   const target = usingPad ? cursor : hover;
@@ -238,7 +273,8 @@ boardEl.addEventListener("mousemove", (e) => {
 boardEl.addEventListener("mouseleave", () => { hover = null; renderBoard(); });
 
 // ---------- Game flow ----------
-const humanColor = () => other(session!.aiColor);
+/** The colour this device is playing (in a two-player game: whoever's turn it is). */
+const humanColor = () => (session!.local ? game.toMove : other(session!.aiColor));
 const myTurn = () => !!session && session.phase === "playing" && !thinking && game.toMove === humanColor();
 function canPlayAt(x: number, y: number) { return myTurn() && game.isLegal(x, y); }
 
@@ -280,7 +316,7 @@ function afterMove() {
 
 async function maybeAiMove() {
   const s = session;
-  if (!s || s.online || s.phase !== "playing" || game.toMove !== s.aiColor) return;
+  if (!s || s.online || s.local || s.phase !== "playing" || game.toMove !== s.aiColor) return;
   const id = ++aiRequest;
   thinking = true;
   render();
@@ -348,6 +384,15 @@ function doUndo() {
   const s = session;
   if (!s || (s.phase !== "playing" && s.phase !== "scoring")) return;
   if (s.online) return askUndo();
+  if (s.local) {
+    if (!game.moves.length) return toast("Nothing to undo");
+    game = game.undone(1);
+    s.moves = game.moves.slice();
+    s.phase = "playing";
+    s.dead = [];
+    saveSession();
+    return render();
+  }
   const human = humanColor();
   if (!game.moves.some((m) => m.color === human)) return toast("Nothing to undo");
   aiRequest++;
@@ -366,10 +411,10 @@ function doUndo() {
 async function doResign() {
   const s = session;
   if (!s || s.phase === "over") return;
-  if (!(await confirmBox("Resign this game?"))) return;
+  if (!(await confirmBox(s.local ? `Resign for ${colorName(game.toMove)}?` : "Resign this game?"))) return;
   aiRequest++;
   thinking = false;
-  s.result = { winner: s.aiColor, reason: "resign" };
+  s.result = { winner: s.local ? other(game.toMove) : s.aiColor, reason: "resign" };
   s.phase = "over";
   if (s.online) { s.online.resignedBy = humanColor(); netSend({ t: "resign", color: humanColor() }); }
   finishGame(s);
@@ -410,7 +455,7 @@ function resumePlay(fromFriend = false) {
 /** Save a finished game to Match history. */
 function finishGame(s: Session) {
   saveSession();
-  if (s.result) rumble(s.result.winner === other(s.aiColor) ? "win" : "lose");
+  if (s.result) rumble(s.local || s.result.winner === other(s.aiColor) ? "win" : "lose");
   void saveToHistory(s);
 }
 
@@ -421,6 +466,7 @@ async function saveToHistory(s: Session): Promise<string | null> {
     const rec = await matches.addGame({
       date: Date.now(), settings: s.settings, aiColor: s.aiColor, level: s.level,
       ...(s.online ? { opponent: s.online.oppName } : {}),
+      ...(s.local ? { local: true } : {}),
       winner: s.result.winner, reason: s.result.reason,
       margin: s.result.reason === "score" ? Math.abs(s.result.score.margin) : null,
       moveCount: s.moves.length, moves: matches.encodeMoves(s.moves),
@@ -444,13 +490,17 @@ function startGame(fromPrefs = true) {
   if (color === "random") color = Math.random() < 0.5 ? "black" : "white";
   const human: Color = color === "white" ? WHITE : BLACK;
   void fromPrefs;
-  if (!engine.levelAvailable(p.level) && engine.kind === "katago") {
+  const local = p.level === LOCAL;
+  if (!local && !engine.levelAvailable(p.level) && engine.kind === "katago") {
     return askDownloadFor(p.level);
   }
   aiRequest++;
   thinking = false;
   leaveOnline();
-  session = { settings, moves: [], phase: "playing", dead: [], result: null, aiColor: other(human), level: p.level };
+  session = local
+    // Two players: stored as if the device were Black, so reviews start from Black's view.
+    ? { settings, moves: [], phase: "playing", dead: [], result: null, aiColor: WHITE, level: LOCAL, local: true }
+    : { settings, moves: [], phase: "playing", dead: [], result: null, aiColor: other(human), level: p.level };
   game = new Game(settings);
   cursor = [Math.floor(settings.size / 2), Math.floor(settings.size / 2)];
   saveSession();
@@ -485,7 +535,7 @@ interface CyclerDef { label: string; values: { v: string | number; label: string
 const CYCLERS: Record<string, () => CyclerDef> = {
   level: () => ({
     label: "Opponent",
-    values: AI_LEVELS.map((l) => ({ v: l.id, label: l.label })),
+    values: [...AI_LEVELS.map((l) => ({ v: l.id, label: l.label })), { v: LOCAL, label: "Two players on this device" }],
     get: () => prefs.level, set: (v) => (prefs.level = String(v)),
   }),
   size: () => ({
@@ -503,6 +553,10 @@ const CYCLERS: Record<string, () => CyclerDef> = {
   rules: () => ({
     label: "Rules", values: [{ v: "chinese", label: "Chinese (area)" }, { v: "japanese", label: "Japanese (territory)" }],
     get: () => prefs.rules, set: (v) => { prefs.rules = v as Rules; prefs.komi = null; },
+  }),
+  movenums: () => ({
+    label: "Move numbers in review", values: (["off", "last", "all"] as MoveNums[]).map((v) => ({ v, label: MOVENUM_LABEL[v] })),
+    get: () => moveNums, set: (v) => { moveNums = v as MoveNums; store.set("pocket.movenums", moveNums); },
   }),
   rumble: () => ({
     label: "Rumble", values: [{ v: 0, label: "Off" }, { v: 1, label: "Light" }, { v: 2, label: "Medium" }, { v: 3, label: "Strong" }],
@@ -571,6 +625,10 @@ function renderCyclers() {
 function renderHomeNote() {
   const level = findLevel(prefs.level);
   const note = $("level-note");
+  const local = prefs.level === LOCAL;
+  const colorCycler = document.querySelector<HTMLElement>('.cycler[data-key="color"]');
+  if (colorCycler) colorCycler.hidden = local;
+  if (local) { note.textContent = "Two people take turns on this device. Black goes first."; renderBadge(); return; }
   if (engine.kind === "simple") note.textContent = `${engine.status().message} The opponent is the simple built-in AI.`;
   else if (!engine.levelAvailable(level.id)) note.textContent = level.profile
     ? "This level needs the human-style network (about 99 MB, one-time download). Start will offer to download it."
@@ -594,8 +652,8 @@ function renderGame() {
   const levelShort = lv.profile ? lv.id.replace("k", " kyu").replace("d", " dan") : "Full";
   for (const c of [BLACK, WHITE] as Color[]) {
     const el = $(c === BLACK ? "p-black" : "p-white");
-    el.querySelector(".pname")!.textContent = c === s.aiColor ? (s.online ? s.online.oppName : `CPU ${levelShort}`) : "You";
-    el.title = c === s.aiColor ? (s.online ? `${s.online.oppName} (online)` : `Computer: ${lv.label}`) : "You";
+    el.querySelector(".pname")!.textContent = s.local ? colorName(c) : c === s.aiColor ? (s.online ? s.online.oppName : `CPU ${levelShort}`) : "You";
+    el.title = s.local ? colorName(c) : c === s.aiColor ? (s.online ? `${s.online.oppName} (online)` : `Computer: ${lv.label}`) : "You";
     const caps = game.captures[c];
     el.querySelector(".caps")!.textContent = caps ? `+${caps}` : "";
     el.classList.toggle("turn", s.phase === "playing" && game.toMove === c);
@@ -611,7 +669,8 @@ function renderGame() {
   $("scoring").hidden = s.phase !== "scoring";
   if (s.phase === "scoring") renderScoreTable(game.score(new Set(s.dead)));
   $("over").hidden = s.phase !== "over";
-  $("rematch").hidden = !!s.online;
+  $("rematch").textContent = s.online ? (rematchAsked ? "Asked…" : "Rematch") : "Play again";
+  $<HTMLButtonElement>("rematch").disabled = !!s.online && !canRematch();
   $("to-home").textContent = s.online ? "Home" : "New game";
   const net = $("net");
   net.hidden = !s.online || s.phase === "over";
@@ -622,7 +681,7 @@ function renderGame() {
   }
   $("controls").hidden = s.phase !== "playing";
   $<HTMLButtonElement>("pass").disabled = !myTurn();
-  $<HTMLButtonElement>("undo").disabled = thinking || (s.online ? !canAskUndo() : !game.moves.some((m) => m.color === humanColor()));
+  $<HTMLButtonElement>("undo").disabled = thinking || (s.online ? !canAskUndo() : s.local ? !game.moves.length : !game.moves.some((m) => m.color === humanColor()));
 
   const hints = $("pad-hints");
   hints.hidden = !usingPad;
@@ -638,6 +697,15 @@ function renderGame() {
 
 function statusText(): string {
   const s = session!;
+  if (s.local) {
+    if (s.phase === "over" && s.result) {
+      if (s.result.winner === null) return "Draw";
+      const w = colorName(s.result.winner);
+      return s.result.reason === "resign" ? `${w} wins (${colorName(other(s.result.winner))} resigned)` : `${w} wins by ${Math.abs(s.result.score.margin)}`;
+    }
+    if (s.phase === "scoring") return "Game over. Mark dead stones, then accept.";
+    return `${colorName(game.toMove)} to play`;
+  }
   if (s.online) {
     const opp = s.online.oppName;
     if (s.phase === "over" && s.result) {
@@ -914,6 +982,10 @@ interface ReviewState {
   settings: GameSettings;
   moves: Move[];
   focus: Color;
+  /** How to call the two sides: [the focus player, the other]. */
+  names: [string, string];
+  /** A two-player game on one device (no puzzles are made from it). */
+  local: boolean;
   humanProfile: string | null;
   rankLabel: string;
   turns: (TurnAnalysis | null)[];
@@ -930,14 +1002,14 @@ const reviewKey = (s: Session) => JSON.stringify([s.settings, s.moves]);
 const pointName = (p: Point, n: number) => (p ? coordName(p[0], p[1], n) : "pass");
 const pctStr = (x: number) => (x >= 0.995 ? ">99%" : x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
 
-interface ReviewSource { id: string | null; settings: GameSettings; moves: Move[]; aiColor: Color; level: string }
+interface ReviewSource { id: string | null; settings: GameSettings; moves: Move[]; aiColor: Color; level: string; opponent?: string; local?: boolean }
 
 /** Review the game that just finished. */
 async function openReview() {
   const s = session;
   if (!s || !s.moves.length) return;
   const id = await saveToHistory(s);
-  await openReviewFor({ id, settings: s.settings, moves: s.moves.slice(), aiColor: s.aiColor, level: s.level }, "game");
+  await openReviewFor({ id, settings: s.settings, moves: s.moves.slice(), aiColor: s.aiColor, level: s.level, opponent: s.online?.oppName, local: s.local }, "game");
 }
 
 async function openReviewFor(src: ReviewSource, from: View) {
@@ -957,6 +1029,8 @@ async function openReviewFor(src: ReviewSource, from: View) {
     const profile = level.profile ?? "rank_5k";
     review = {
       key, id: src.id, aiColor: src.aiColor, from, settings: src.settings, moves: src.moves, focus: other(src.aiColor) as Color,
+      names: src.local ? [colorName(other(src.aiColor)), colorName(src.aiColor)] : ["You", src.opponent ?? "CPU"],
+      local: !!src.local,
       humanProfile: profile, rankLabel: profile.replace("rank_", "").replace("k", " kyu").replace("d", " dan"),
       turns, k: 0, view: new Game(src.settings), showPv: false, showTerr: false, running: false, run: 0,
     };
@@ -997,7 +1071,7 @@ function saveReviewProgress(r: ReviewState) {
   const acc = a && a.you && a.cpu ? { you: a.you.accuracy, cpu: a.cpu.accuracy } : null;
   const id = r.id;
   void matches.saveReview(id, r.turns, acc)
-    .then(() => complete ? makePuzzlesFor(id, r.settings, r.moves, r.turns, r.focus) : undefined)
+    .then(() => complete && !r.local ? makePuzzlesFor(id, r.settings, r.moves, r.turns, r.focus) : undefined)
     .catch((e) => console.warn("Couldn't save review:", e));
 }
 
@@ -1145,8 +1219,8 @@ function renderReview() {
     const lead = cur.scoreLead;
     const yourLead = r.focus === BLACK ? lead : -lead;
     const yourWin = r.focus === BLACK ? cur.winrate : 1 - cur.winrate;
-    $("ahead-label").textContent = Math.abs(lead) < 1 ? `About even · you win ${pctStr(yourWin)}`
-      : yourLead > 0 ? `You're ahead by ${Math.abs(lead)} · win ${pctStr(yourWin)}` : `CPU ahead by ${Math.abs(lead)} · you win ${pctStr(yourWin)}`;
+    $("ahead-label").textContent = Math.abs(lead) < 1 ? `About even · ${r.local ? `${r.names[0]} wins` : "you win"} ${pctStr(yourWin)}`
+      : yourLead > 0 ? `${r.local ? `${r.names[0]} is` : "You're"} ahead by ${Math.abs(lead)} · win ${pctStr(yourWin)}` : `${r.names[1]} ahead by ${Math.abs(lead)} · ${r.local ? `${r.names[0]} wins` : "you win"} ${pctStr(yourWin)}`;
   }
   renderReviewGraph(r);
 
@@ -1156,9 +1230,9 @@ function renderReview() {
   accEl.hidden = !acc.you;
   if (acc.you) {
     accEl.innerHTML = `<span class="acc-label">Accuracy${done === total ? "" : " so far"}</span>`
-      + `<span class="acc you"><b>${acc.you.accuracy}%</b> You</span>`
-      + (acc.cpu ? `<span class="acc cpu"><b>${acc.cpu.accuracy}%</b> CPU</span>` : "");
-    accEl.title = `Average points lost per move: you ${acc.you.avgLoss}${acc.cpu ? `, CPU ${acc.cpu.avgLoss}` : ""}`;
+      + `<span class="acc you"><b>${acc.you.accuracy}%</b> ${escapeHtml(r.names[0])}</span>`
+      + (acc.cpu ? `<span class="acc cpu"><b>${acc.cpu.accuracy}%</b> ${escapeHtml(r.names[1])}</span>` : "");
+    accEl.title = `Average points lost per move: ${r.names[0]} ${acc.you.avgLoss}${acc.cpu ? `, ${r.names[1]} ${acc.cpu.avgLoss}` : ""}`;
   }
 
   // This move
@@ -1169,12 +1243,12 @@ function renderReview() {
     para(`<span class="rv-title">Start · ${r.moves.length} moves</span>`);
     if (acc.you) {
       const c = acc.you.counts;
-      para(`Your moves: ${c.best + c.good} good, ${c.inaccuracy} inaccurac${c.inaccuracy === 1 ? "y" : "ies"}, ${c.mistake} mistake${c.mistake === 1 ? "" : "s"}, ${c.blunder} blunder${c.blunder === 1 ? "" : "s"}. On average you lost ${acc.you.avgLoss} points per move.`);
+      para(`${r.local ? `${r.names[0]}'s` : "Your"} moves: ${c.best + c.good} good, ${c.inaccuracy} inaccurac${c.inaccuracy === 1 ? "y" : "ies"}, ${c.mistake} mistake${c.mistake === 1 ? "" : "s"}, ${c.blunder} blunder${c.blunder === 1 ? "" : "s"}. On average you lost ${acc.you.avgLoss} points per move.`);
     }
     para(usingPad ? "◀ ▶ step through moves. L1/R1 jump between your mistakes." : "Step through with the arrows, or tap the graph.");
   } else {
     const m = r.moves[r.k - 1];
-    const who = m.color === r.focus ? "You" : "CPU";
+    const who = escapeHtml(m.color === r.focus ? r.names[0] : r.names[1]);
     const where = m.type === "pass" ? "pass" : coordName(m.x, m.y, n);
     const mr = moveReviewAt(r.k);
     if (!mr) para(`<span class="rv-title">Move ${r.k} · ${who} ${where}</span><span class="note">Analyzing…</span>`);
@@ -1220,7 +1294,7 @@ function renderReview() {
   hints.hidden = !usingPad;
   if (usingPad) {
     const ab = getSwapAB() ? ["B", "A"] : ["A", "B"];
-    hints.innerHTML = `<span><kbd>◀ ▶</kbd> moves</span><span><kbd>L1</kbd><kbd>R1</kbd> mistakes</span><span><kbd>${ab[0]}</kbd> idea</span><span><kbd>Y</kbd> territory</span><span><kbd>${ab[1]}</kbd> done</span>`;
+    hints.innerHTML = `<span><kbd>◀ ▶</kbd> moves</span><span><kbd>L1</kbd><kbd>R1</kbd> mistakes</span><span><kbd>${ab[0]}</kbd> idea</span><span><kbd>Y</kbd> territory</span><span><kbd>X</kbd> numbers</span><span><kbd>${ab[1]}</kbd> done</span>`;
   }
 }
 
@@ -1265,6 +1339,7 @@ $("rv-prev").onclick = () => review && gotoMove(review.k - 1);
 $("rv-next").onclick = () => review && gotoMove(review.k + 1);
 $("rv-pv").onclick = () => { if (review) { review.showPv = !review.showPv; renderReview(); } };
 $("rv-terr").onclick = () => { if (review) { review.showTerr = !review.showTerr; renderReview(); } };
+$("rv-nums").onclick = () => { cycleMoveNums(); toast(`Move numbers: ${MOVENUM_LABEL[moveNums]}`, 1500); if (view === "review") renderReview(); };
 $("rv-close").onclick = closeReview;
 
 // ---------- Controller / keyboard navigation ----------
@@ -1342,6 +1417,7 @@ function onPad(b: PadButton, repeat: boolean) {
     if (b === "r1" || b === "r2") return jumpMistake(1);
     if (b === "a") return $("rv-pv").click();
     if (b === "y") return $("rv-terr").click();
+    if (b === "x") return $("rv-nums").click();
     if (b === "b" || b === "start") return closeReview();
     return;
   }
@@ -1425,7 +1501,7 @@ function goBack() {
 function openMenu() {
   if (view !== "game" || !session) return;
   $<HTMLButtonElement>("m-pass").disabled = !myTurn();
-  $<HTMLButtonElement>("m-undo").disabled = thinking || (session.online ? !canAskUndo() : !game.moves.some((m) => m.color === humanColor()));
+  $<HTMLButtonElement>("m-undo").disabled = thinking || (session.online ? !canAskUndo() : session.local ? !game.moves.length : !game.moves.some((m) => m.color === humanColor()));
   $("m-new").textContent = session.online ? "Leave game" : "New game";
   $<HTMLButtonElement>("m-resign").disabled = session.phase === "over";
   openOverlay("menu");
@@ -1512,7 +1588,12 @@ $("undo").onclick = doUndo;
 $("menu-btn").onclick = openMenu;
 $("accept").onclick = acceptScore;
 $("resume").onclick = () => resumePlay();
-$("rematch").onclick = () => startGame();
+$("rematch").onclick = () => {
+  if (session?.online) return askRematch();
+  // Same kind of game again (computer level or two players).
+  if (session?.local) prefs.level = LOCAL;
+  startGame();
+};
 $("to-home").onclick = () => { if (session?.online) leaveOnline(); show("home"); };
 $("m-resume").onclick = closeMenu;
 $("m-pass").onclick = () => { closeMenu(); doPass(); };
@@ -1583,6 +1664,11 @@ function historyResult(g: HistoryGame): { text: string; won: boolean | null } {
   const you = other(g.aiColor);
   if (g.winner === null) return { text: "Draw", won: null };
   const won = g.winner === you;
+  if (g.local) {
+    if (g.winner === null) return { text: "Draw", won: null };
+    const w = colorName(g.winner);
+    return { text: g.reason === "resign" ? `${w} won · resignation` : `${w} won by ${g.margin}`, won: null };
+  }
   if (g.reason === "resign") return { text: won ? `Won · ${g.opponent ? "they" : "CPU"} resigned` : "Lost · resigned", won };
   return { text: `${won ? "Won" : "Lost"} by ${g.margin}`, won };
 }
@@ -1608,8 +1694,8 @@ async function openHistory() {
     const acc = g.accuracy ? `${g.accuracy.you}% accuracy`
       : g.reviewed ? `Review ${Math.round((g.reviewed / (g.moveCount + 1)) * 100)}% done` : "Not reviewed";
     b.innerHTML = `<span class="h-top"><span class="h-res ${r.won === null ? "" : r.won ? "won" : "lost"}">${r.text}</span><span class="h-date">${fmtDate(g.date)}</span></span>`
-      + `<span class="h-sub">${n}×${n} · vs ${g.opponent ? escapeHtml(g.opponent) : levelName(g.level)} · ${g.moveCount} moves · ${acc}</span>`;
-    const src = () => ({ id: g.id, settings: g.settings, moves: matches.decodeMoves(g.moves), aiColor: g.aiColor, level: g.level });
+      + `<span class="h-sub">${n}×${n} · ${g.local ? "two players" : `vs ${g.opponent ? escapeHtml(g.opponent) : levelName(g.level)}`} · ${g.moveCount} moves · ${acc}</span>`;
+    const src = () => ({ id: g.id, settings: g.settings, moves: matches.decodeMoves(g.moves), aiColor: g.aiColor, level: g.level, opponent: g.opponent, local: g.local });
     b.onclick = () => void openReviewFor(src(), "history");
     const preview = () => { try { historyPreview = new Game(g.settings, src().moves); renderBoard(); } catch { /* ignore */ } };
     b.addEventListener("focus", preview);
@@ -1695,7 +1781,7 @@ async function makePuzzlesFor(id: string, settings: GameSettings, moves: Move[],
 
 /** Make puzzles for games reviewed before puzzles existed. */
 async function backfillPuzzles() {
-  const games = (await matches.listGames()).filter((g) => g.accuracy && g.puzzles === undefined);
+  const games = (await matches.listGames()).filter((g) => g.accuracy && g.puzzles === undefined && !g.local);
   pz.making = games.length;
   for (const g of games) {
     try {
@@ -2084,6 +2170,8 @@ let pendingHost: { code: string; token: string; settings: GameSettings; hostColo
 let joinCode = "";
 let joinError = "";
 let pendingUndo: number | null = null;
+let rematchAsked = false;
+let friendLeft = false;
 
 function netSend(m: Msg) { link?.send(m); }
 
@@ -2171,6 +2259,9 @@ function newOnlineSession(settings: GameSettings, myColor: Color, role: Role, co
 }
 
 function beginOnline(s: Session) {
+  pendingUndo = null;
+  rematchAsked = false;
+  friendLeft = false;
   aiRequest++;
   thinking = false;
   session = s;
@@ -2202,7 +2293,8 @@ function onNetMessage(raw: unknown) {
     }
     case "start": {
       if (link.role !== "guest") return;
-      if (s) return sendState(s);
+      // A new game replaces a finished one (a rematch); otherwise just re-sync.
+      if (s && s.phase !== "over") return sendState(s);
       const ns = newOnlineSession(m.settings, other(m.hostColor), "guest", link.code, tokenFor(link.code), cleanName(m.name) || "Friend");
       return beginOnline(ns);
     }
@@ -2260,7 +2352,15 @@ function onNetMessage(raw: unknown) {
       toast("Move taken back.");
       return;
     }
-    case "bye": if (s && s.phase === "over") toast(`${opp} left.`); return;
+    case "bye": if (s && s.phase === "over") { friendLeft = true; toast(`${opp} left.`); renderGame(); } return;
+    case "rematch?": return void answerRematch();
+    case "rematch!": {
+      if (!rematchAsked) return;
+      rematchAsked = false;
+      if (!m.ok) { toast(`${opp} doesn't want a rematch right now.`); return renderGame(); }
+      if (link.role === "host") startRematch();
+      return; // the guest waits for the host's "start"
+    }
   }
 }
 
@@ -2539,7 +2639,7 @@ function profileBack() {
 
 function statGames(list: HistoryGame[]): StatGame[] {
   return list.map((g) => ({
-    date: g.date, level: g.level, opponent: g.opponent, winner: g.winner, aiColor: g.aiColor,
+    date: g.date, level: g.level, opponent: g.opponent, local: g.local, winner: g.winner, aiColor: g.aiColor,
     size: g.settings.size, handicap: g.settings.handicap ?? 0, accuracy: g.accuracy?.you,
   }));
 }
@@ -2619,7 +2719,9 @@ async function renderProfile() {
   if (sum.byFriend.length) {
     parts.push(`<table class="pf-table"><tr><th>Against friends</th><th>Won–lost</th></tr>${sum.byFriend.map((r) => `<tr><td>${escapeHtml(r.name)}</td><td>${recText(r.rec)}</td></tr>`).join("")}</table>`);
   }
+  parts.push(progressCharts(sg));
   $("pf-stats").innerHTML = parts.join("");
+  wireChartReadouts($("pf-stats"));
   $("pf-note").textContent = `Stats come from Match history, which keeps your ${keepGames} newest games.`;
 }
 
@@ -2731,3 +2833,109 @@ async function restoreProfile(f: File) {
 }
 
 renderProfileChip();
+
+// ----- Online rematch: same friend, same settings, colours swapped -----
+function canRematch() {
+  const s = onlineSession();
+  return !!s && s.phase === "over" && !!link?.connected && !friendLeft && !rematchAsked;
+}
+
+function askRematch() {
+  const s = onlineSession();
+  if (!s) return;
+  if (!link?.connected || friendLeft) return toast(`${s.online!.oppName} isn't connected any more. Host a new game from Play a friend.`, 5000);
+  rematchAsked = true;
+  netSend({ t: "rematch?" });
+  toast(`Asked ${s.online!.oppName} for a rematch…`);
+  renderGame();
+}
+
+async function answerRematch() {
+  const s = onlineSession();
+  if (!s || s.phase !== "over") return netSend({ t: "rematch!", ok: false });
+  const you = colorName(s.aiColor); // you'd get your friend's colour
+  const ok = await confirmBox(`${s.online!.oppName} wants a rematch. You'd play ${you}. Play again?`);
+  netSend({ t: "rematch!", ok });
+  if (ok && s.online!.role === "host") startRematch();
+}
+
+function startRematch() {
+  const s = onlineSession();
+  if (!s || !link) return;
+  const o = s.online!;
+  // The host takes the colour the friend had.
+  const hostColor = s.aiColor;
+  const ns = newOnlineSession(s.settings, hostColor, "host", o.code, o.token, o.oppName);
+  netSend({ t: "start", v: PROTOCOL, name: myName, settings: s.settings, hostColor });
+  beginOnline(ns);
+}
+
+// ----- Progress charts (profile page) -----
+const shortRank = (v: number) => { const r = Math.round(v); return r >= 0 ? `${r + 1}d` : `${-r}k`; };
+const shortDate = (t: number) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+interface ChartPoint { t: number; v: number; label: string }
+
+/**
+ * A small single-series line chart as SVG: one line, round markers, light
+ * gridlines, and a readout under it that shows the point you tap (the latest by
+ * default). Games are spaced evenly; the dates of the first and last are shown.
+ */
+function lineChart(id: string, title: string, pts: ChartPoint[], yMin: number, yMax: number, ticks: number[], tickLabel: (v: number) => string) {
+  const W = 300, H = 112, L = 34, R = 8, T = 8, B = 18;
+  const x = (i: number) => L + (pts.length === 1 ? (W - L - R) / 2 : (i / (pts.length - 1)) * (W - L - R));
+  const y = (v: number) => T + (1 - (v - yMin) / (yMax - yMin)) * (H - T - B);
+  const grid = ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="ch-grid"/><text x="${L - 5}" y="${y(v)}" class="ch-ylab">${tickLabel(v)}</text>`).join("");
+  const path = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join("");
+  const showDots = pts.length <= 40;
+  const dots = pts.map((p, i) => `<g class="ch-pt" data-label="${escapeHtml(p.label)}">${showDots || i === pts.length - 1 ? `<circle cx="${x(i)}" cy="${y(p.v)}" r="3.2" class="ch-dot"/>` : ""}<circle cx="${x(i)}" cy="${y(p.v)}" r="9" class="ch-hit"><title>${escapeHtml(p.label)}</title></circle></g>`).join("");
+  const dates = `<text x="${L}" y="${H - 4}" class="ch-xlab" text-anchor="start">${shortDate(pts[0].t)}</text>`
+    + (pts.length > 1 ? `<text x="${W - R}" y="${H - 4}" class="ch-xlab" text-anchor="end">${shortDate(pts[pts.length - 1].t)}</text>` : "");
+  return `<div class="chart"><p class="ch-title">${title}</p>`
+    + `<svg viewBox="0 0 ${W} ${H}" class="ch-svg" role="img" aria-label="${escapeHtml(title)}">${grid}<path d="${path}" class="ch-line"/>${dots}${dates}</svg>`
+    + `<p class="ch-readout" id="${id}">${escapeHtml(pts[pts.length - 1].label)}</p></div>`;
+}
+
+function progressCharts(sg: StatGame[]): string {
+  const out: string[] = [];
+  // Estimated rank after each game against the computer (from 5 games on).
+  const ai = sg.filter((g) => !g.opponent && !g.local && g.winner !== null && g.level !== LOCAL).sort((a, b) => a.date - b.date);
+  const rankPts: ChartPoint[] = [];
+  for (let i = 4; i < ai.length; i++) {
+    const est = estimateRank(ai.slice(0, i + 1));
+    if (est) rankPts.push({ t: ai[i].date, v: est.value, label: `After game ${i + 1} (${shortDate(ai[i].date)}): about ${est.label}` });
+  }
+  if (rankPts.length >= 2) {
+    const vs = rankPts.map((p) => p.v);
+    let lo = Math.floor(Math.min(...vs)) - 1, hi = Math.ceil(Math.max(...vs)) + 1;
+    if (hi - lo < 4) { const mid = (hi + lo) / 2; lo = Math.floor(mid - 2); hi = Math.ceil(mid + 2); }
+    const step = Math.max(1, Math.ceil((hi - lo) / 4));
+    const ticks: number[] = [];
+    for (let v = hi; v >= lo; v -= step) ticks.push(v);
+    out.push(lineChart("ch-rank", "Estimated rank (higher is stronger)", rankPts, lo, hi, ticks, shortRank));
+  }
+  // Your accuracy in each reviewed game.
+  const acc = sg.filter((g) => typeof g.accuracy === "number" && !g.local).sort((a, b) => a.date - b.date);
+  if (acc.length >= 2) {
+    out.push(lineChart("ch-acc", "Accuracy in reviewed games", acc.map((g, i) => ({ t: g.date, v: g.accuracy!, label: `Game ${i + 1} (${shortDate(g.date)}): ${g.accuracy}%` })), 0, 100, [100, 50, 0], (v) => `${v}%`));
+  }
+  if (!out.length) {
+    return `<p class="note">Progress charts appear here once you've played 6 games against the computer or reviewed 2 games.</p>`;
+  }
+  return `<div class="charts">${out.join("")}</div>`;
+}
+
+function wireChartReadouts(root: HTMLElement) {
+  for (const chart of root.querySelectorAll<HTMLElement>(".chart")) {
+    const readout = chart.querySelector<HTMLElement>(".ch-readout")!;
+    const show = (e: Event) => {
+      const g = (e.target as Element).closest<SVGGElement>(".ch-pt");
+      if (!g) return;
+      readout.textContent = g.dataset.label ?? "";
+      chart.querySelectorAll(".ch-pt.on").forEach((x) => x.classList.remove("on"));
+      g.classList.add("on");
+    };
+    chart.addEventListener("pointerover", show);
+    chart.addEventListener("click", show);
+  }
+}

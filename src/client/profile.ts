@@ -25,7 +25,7 @@ const ACTIVE = "pocket.activeProfile";
 /** Settings and data that belong to each person (everything else is shared). */
 export const PROFILE_KEYS = [
   "pocket.game", "pocket.prefs", "pocket.coords", "pocket.keep", "pocket.review", "pocket.name",
-  "pocket.lessons", "pocket.tokens", "pocket.rumble", "go.sound", "go.muted", "go.style",
+  "pocket.lessons", "pocket.tokens", "pocket.rumble", "pocket.movenums", "go.sound", "go.muted", "go.style",
 ];
 const PER_PROFILE = new Set(PROFILE_KEYS);
 

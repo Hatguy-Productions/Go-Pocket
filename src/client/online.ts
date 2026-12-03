@@ -26,7 +26,10 @@ export type Msg =
   | { t: "undo?"; n: number }
   | { t: "undo!"; n: number; ok: boolean }
   /** Leaving for good (after the game). */
-  | { t: "bye" };
+  | { t: "bye" }
+  /** Ask for another game with colours swapped, and the answer. */
+  | { t: "rematch?" }
+  | { t: "rematch!"; ok: boolean };
 
 export function isMsg(x: unknown): x is Msg {
   return !!x && typeof x === "object" && typeof (x as { t?: unknown }).t === "string";

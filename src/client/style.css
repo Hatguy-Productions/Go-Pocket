@@ -261,3 +261,21 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .pf-icons button.sel, .pf-colors button.sel { outline: 3px solid var(--accent); outline-offset: 1px; }
 .pf-item .h-res { display: flex; align-items: center; gap: .5em; }
 .danger-btn { color: var(--danger); }
+
+/* Move numbers on stones */
+.b-num { text-anchor: middle; dominant-baseline: central; font-weight: 700; pointer-events: none; font-family: system-ui, sans-serif; }
+.b-last-num { fill: none; stroke: var(--accent); stroke-width: 0.07; pointer-events: none; }
+
+/* Progress charts */
+.charts { display: flex; flex-direction: column; gap: .4em; margin: .2em 0 .5em; }
+.chart { background: #24221f; border-radius: 10px; padding: .45em .5em .35em; }
+.ch-title { margin: 0 0 .15em; font-size: .78em; color: var(--muted); font-weight: 600; }
+.ch-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.ch-grid { stroke: #3a3732; stroke-width: 1; }
+.ch-ylab, .ch-xlab { fill: #9a958c; font-size: 10px; font-family: system-ui, sans-serif; }
+.ch-ylab { text-anchor: end; dominant-baseline: central; }
+.ch-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ch-dot { fill: var(--accent); stroke: #24221f; stroke-width: 2; }
+.ch-hit { fill: transparent; cursor: pointer; }
+.ch-pt.on .ch-dot { r: 4.5; }
+.ch-readout { margin: .1em 0 0; font-size: .78em; color: var(--text, #eee); min-height: 1.2em; }
