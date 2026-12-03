@@ -1,0 +1,19 @@
+# Cloudflare settings for the Go Pocket matchmaker.
+# The name must match the Worker's name in the Cloudflare dashboard.
+name = "go-pocket-match"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+# Pages allowed to connect (comma-separated). Add another address here if you
+# ever host Go Pocket somewhere else.
+[vars]
+ALLOWED_ORIGINS = "https://hatguy-productions.github.io,http://localhost:8095"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+# Durable Objects on the free plan must use SQLite storage.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
