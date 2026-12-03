@@ -20,7 +20,7 @@
       <!-- Home / new game -->
       <div id="home" class="screen" hidden>
         <div class="title-row">
-          <h1><span class="logo"></span>Go Pocket</h1>
+          <button id="prof-chip" class="prof-chip" data-nav></button>
           <span id="ai-badge" class="badge"></span>
         </div>
         <button id="continue" class="primary wide" data-nav hidden>Continue game</button>
@@ -111,6 +111,40 @@
         <p id="hist-empty" class="note" hidden>No finished games yet. Games are saved here when they end, so you can review them later.</p>
         <div id="hist-list" class="hist-list scroll"></div>
         <p id="hist-storage" class="note small"></p>
+      </div>
+      <!-- Profile -->
+      <div id="profile" class="screen scroll" hidden>
+        <div class="title-row">
+          <h1 class="pf-head"><span id="pf-avatar" class="avatar big"></span><span id="pf-name"></span></h1>
+          <button id="pf-back" data-nav>Back</button>
+        </div>
+        <div id="pf-main" class="pf-section">
+          <div id="pf-stats" class="pf-stats"></div>
+          <div class="row">
+            <button id="pf-edit" class="grow" data-nav>Edit</button>
+            <button id="pf-switch" class="grow" data-nav>Switch profile</button>
+          </div>
+          <div class="row">
+            <button id="pf-backup" class="grow" data-nav>Back up</button>
+            <button id="pf-restore" class="grow" data-nav>Restore</button>
+          </div>
+          <input id="pf-file" type="file" accept=".json,application/json" hidden>
+          <p id="pf-note" class="note small"></p>
+        </div>
+        <div id="pf-editor" class="pf-section" hidden>
+          <b id="pf-editor-title"></b>
+          <div id="pf-preview" class="pf-preview"></div>
+          <label class="field"><span class="label">Name</span>
+            <input id="pf-name-input" type="text" maxlength="16" spellcheck="false" autocomplete="off"></label>
+          <div id="pf-icons" class="pf-icons"></div>
+          <div id="pf-colors" class="pf-colors"></div>
+          <button id="pf-save" class="primary wide" data-nav>Save</button>
+          <button id="pf-delete" class="danger-btn wide" data-nav>Delete this profile</button>
+        </div>
+        <div id="pf-switcher" class="pf-section" hidden>
+          <div id="pf-list" class="hist-list"></div>
+          <button id="pf-new" class="primary wide" data-nav>New profile</button>
+        </div>
       </div>
       <!-- Play a friend -->
       <div id="friend" class="screen" hidden>
