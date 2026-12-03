@@ -5,6 +5,8 @@ export interface StatGame {
   date: number;
   level: string;
   opponent?: string;
+  /** Two players on one device: not counted in your stats. */
+  local?: boolean;
   winner: Color | null;
   aiColor: Color;
   size: number;
@@ -45,7 +47,7 @@ export interface RankEstimate { value: number; label: string; low: string; high:
  */
 export function estimateRank(all: StatGame[], recent = 30): RankEstimate | null {
   const games = all
-    .filter((g) => !g.opponent && g.winner !== null && rankValue(g.level) !== null)
+    .filter((g) => !g.opponent && !g.local && g.winner !== null && rankValue(g.level) !== null)
     .sort((a, b) => b.date - a.date)
     .slice(0, recent);
   if (games.length < 5) return null;
@@ -98,6 +100,7 @@ export interface Summary {
 export function summarize(games: StatGame[], levelOrder: string[]): Summary {
   const total = rec();
   const levels = new Map<string, Record3>(), friends = new Map<string, Record3>();
+  games = games.filter((g) => !g.local);
   for (const g of games) {
     add(total, g);
     if (g.opponent) {
