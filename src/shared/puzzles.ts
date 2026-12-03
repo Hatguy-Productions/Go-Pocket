@@ -1,6 +1,6 @@
 // Puzzles from your own mistakes, with spaced repetition. Adapted from the PC version.
 import { BLACK, Color, GameSettings, Move } from "./go.js";
-import { TurnAnalysis, Point, reviewMove } from "./review.js";
+import { TurnAnalysis, Point, reviewMove, dropIllegalCandidates } from "./review.js";
 
 export interface Puzzle {
   /** gameId + ":" + move number. */
@@ -50,6 +50,7 @@ export function makePuzzles(
   game: { id: string; date: number; settings: GameSettings; moves: Move[] },
   turns: (TurnAnalysis | null)[], color: Color, encode: (m: Move[]) => string, now = Date.now(),
 ): Puzzle[] {
+  dropIllegalCandidates(game.settings, game.moves, turns);
   const out: Puzzle[] = [];
   for (let k = 1; k <= game.moves.length; k++) {
     if (!turns[k - 1] || !turns[k]) continue;

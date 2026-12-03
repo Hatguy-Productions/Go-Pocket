@@ -1,5 +1,5 @@
 // Types and scoring helpers for game review. Shared by server and browser.
-import { Color, BLACK, Move } from "./go.js";
+import { Color, BLACK, Move, Game, GameSettings } from "./go.js";
 
 export type Point = [number, number] | null; // null = pass
 
@@ -122,4 +122,26 @@ export function accuracyFor(moves: Move[], turns: (TurnAnalysis | null)[], color
   if (!n) return null;
   const avgLoss = total / n;
   return { accuracy: Math.round(100 * Math.pow(0.75, avgLoss)), avgLoss: Math.round(avgLoss * 10) / 10, moves: n, counts };
+}
+
+/**
+ * Remove suggestions that aren't legal in their position (reviews made before the
+ * engine knew about ko could suggest retaking a ko immediately). Changes `turns` in place.
+ */
+export function dropIllegalCandidates(settings: GameSettings, moves: Move[], turns: (TurnAnalysis | null)[]): number {
+  let removed = 0;
+  const g = new Game(settings);
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    if (t) {
+      const keep = t.candidates.filter((c) => c.move === null || g.isLegal(c.move[0], c.move[1]));
+      removed += t.candidates.length - keep.length;
+      t.candidates = keep;
+    }
+    const m = moves[i];
+    if (!m) break;
+    const r = m.type === "pass" ? g.pass(m.color) : g.play(m.x, m.y, m.color);
+    if (!r.ok) break;
+  }
+  return removed;
 }
