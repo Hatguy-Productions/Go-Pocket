@@ -113,6 +113,15 @@ let aiRequest = 0;
 let cursor: [number, number] = [9, 9];
 let usingPad = false;
 let showCoords = store.get<boolean>("pocket.coords") ?? false;
+/**
+ * Text on stones sits on its baseline, moved down by half the height of a digit or
+ * capital letter (about 0.355 of the font size in common fonts). Unlike "centre the
+ * text", this doesn't depend on each font's spacing above and below, so it looks
+ * centred on every device.
+ */
+const DIGIT_MIDDLE = 0.355;
+/** The same for review labels and numbers, which are 0.42 units tall (see style.css). */
+const LABEL_DY = 0.42 * DIGIT_MIDDLE;
 /** Move numbers on stones in game review: off, the last 10 moves, or every move. */
 type MoveNums = "off" | "last" | "all";
 let moveNums: MoveNums = store.get<MoveNums>("pocket.movenums") ?? "off";
@@ -249,8 +258,9 @@ function renderBoard() {
       if (num <= from || g.board[p] === EMPTY || dead.has(p)) continue;
       const [x, y] = g.xy(p);
       numbered.add(p);
+      const fs = num >= 100 ? 0.38 : 0.48;
       svg("text", {
-        x, y, class: "b-num", "font-size": num >= 100 ? 0.38 : 0.48,
+        x, y: y + fs * DIGIT_MIDDLE, class: "b-num", "font-size": fs,
         fill: g.board[p] === BLACK ? "#f4f1ea" : "#1b1a18",
       }, root).textContent = String(num);
     }
@@ -1218,7 +1228,7 @@ function drawReviewOverlay(root: Element, bg: Game) {
     best.pv.forEach((pt, i) => {
       if (pt && bg.at(pt[0], pt[1]) === EMPTY) {
         svg("circle", { cx: pt[0], cy: pt[1], r: 0.45, fill: color === BLACK ? "#111" : "#f5f5f5", stroke: "#666", "stroke-width": 0.02, opacity: 0.85 }, root);
-        svg("text", { x: pt[0], y: pt[1], class: "o-pv-num", fill: color === BLACK ? "#fff" : "#111" }, root).textContent = String(i + 1);
+        svg("text", { x: pt[0], y: pt[1] + LABEL_DY, class: "o-pv-num", fill: color === BLACK ? "#fff" : "#111" }, root).textContent = String(i + 1);
       }
       color = other(color);
     });
@@ -1229,7 +1239,7 @@ function drawReviewOverlay(root: Element, bg: Game) {
     if (!c || !c.move || bg.at(c.move[0], c.move[1]) !== EMPTY) continue;
     const [x, y] = c.move;
     svg("circle", { cx: x, cy: y, r: 0.36, class: `o-suggest o-suggest-${cls}` }, root);
-    svg("text", { x, y, class: "o-label", fill: cls === "a" ? "#5b9be0" : "#3fb37a" }, root).textContent = label;
+    svg("text", { x, y: y + LABEL_DY, class: "o-label", fill: cls === "a" ? "#5b9be0" : "#3fb37a" }, root).textContent = label;
   }
 }
 
@@ -1973,14 +1983,14 @@ function drawPuzzleOverlay(root: Element, bg: Game) {
     p.bestPv.forEach((pt, i) => {
       if (pt && bg.at(pt[0], pt[1]) === EMPTY) {
         svg("circle", { cx: pt[0], cy: pt[1], r: 0.45, fill: color === BLACK ? "#111" : "#f5f5f5", stroke: "#666", "stroke-width": 0.02, opacity: 0.85 }, root);
-        svg("text", { x: pt[0], y: pt[1], class: "o-pv-num", fill: color === BLACK ? "#fff" : "#111" }, root).textContent = String(i + 1);
+        svg("text", { x: pt[0], y: pt[1] + LABEL_DY, class: "o-pv-num", fill: color === BLACK ? "#fff" : "#111" }, root).textContent = String(i + 1);
       }
       color = other(color);
     });
   } else if (reveal && p.best && !(pz.myMove && samePoint(pz.myMove, p.best))) {
     const [x, y] = p.best;
     svg("circle", { cx: x, cy: y, r: 0.36, class: "o-suggest o-suggest-a" }, root);
-    svg("text", { x, y, class: "o-label", fill: "#2c6fbb" }, root).textContent = "A";
+    svg("text", { x, y: y + LABEL_DY, class: "o-label", fill: "#2c6fbb" }, root).textContent = "A";
   }
 }
 

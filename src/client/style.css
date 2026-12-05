@@ -197,8 +197,8 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 /* Board overlays in review */
 .o-suggest { fill: none; stroke-width: 0.09; pointer-events: none; }
 .o-suggest-a { stroke: #2c6fbb; } .o-suggest-b { stroke: #2e8b57; }
-.o-label { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
-.o-pv-num { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.o-label { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: alphabetic; pointer-events: none; font-family: system-ui, sans-serif; }
+.o-pv-num { font-size: 0.42px; font-weight: 800; text-anchor: middle; dominant-baseline: alphabetic; pointer-events: none; font-family: system-ui, sans-serif; font-variant-numeric: lining-nums; }
 
 /* Accuracy in review */
 .rv-acc { display: flex; align-items: baseline; gap: .7em; font-size: .85em; }
@@ -269,7 +269,7 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .danger-btn { color: var(--danger); }
 
 /* Move numbers on stones */
-.b-num { text-anchor: middle; dominant-baseline: central; font-weight: 700; pointer-events: none; font-family: system-ui, sans-serif; }
+.b-num { text-anchor: middle; dominant-baseline: alphabetic; font-weight: 700; pointer-events: none; font-family: system-ui, sans-serif; font-variant-numeric: lining-nums; }
 .b-last-num { fill: none; stroke: var(--accent); stroke-width: 0.07; pointer-events: none; }
 
 /* Progress charts */

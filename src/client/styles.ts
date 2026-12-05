@@ -1,7 +1,21 @@
 import { pkey } from "./profile.js";
 // Board and stone styles. The choice is saved per browser.
 
-export interface StyleChoice { board: string; stones: string }
+export interface StyleChoice {
+  board: string;
+  stones: string;
+  /** Finish of the Slate & shell stones. */
+  slate?: SlateFinish;
+  shell?: ShellFinish;
+}
+export type SlateFinish = "matte" | "satin" | "polished";
+export type ShellFinish = "polished" | "satin" | "gloss";
+export const SLATE_FINISHES: { id: SlateFinish; label: string }[] = [
+  { id: "matte", label: "Matte" }, { id: "satin", label: "Satin" }, { id: "polished", label: "Polished" },
+];
+export const SHELL_FINISHES: { id: ShellFinish; label: string }[] = [
+  { id: "polished", label: "Polished" }, { id: "satin", label: "Satin" }, { id: "gloss", label: "High gloss" },
+];
 
 export const BOARD_STYLES = [
   { id: "kaya", label: "Kaya", swatch: "#dcb35c" },
@@ -242,30 +256,32 @@ export function stoneDefs(defs: Element) {
   el("stop", { offset: "100%", "stop-color": "#000", "stop-opacity": 0 }, gs);
   if (!L.shellLines) return;
 
-  // Slate: light from the board bouncing onto the lower edge, and a soft, wide sheen.
-  const rim = el("radialGradient", { id: "gb-rim", cx: "50%", cy: "50%", r: "50%" }, defs);
-  el("stop", { offset: "78%", "stop-color": "#fff", "stop-opacity": 0 }, rim);
-  el("stop", { offset: "100%", "stop-color": "#e3d9c6", "stop-opacity": 0.2 }, rim);
-  const sheen = el("radialGradient", { id: "gb-sheen" }, defs);
-  el("stop", { offset: "0%", "stop-color": "#fff", "stop-opacity": 0.11 }, sheen);
-  el("stop", { offset: "100%", "stop-color": "#fff", "stop-opacity": 0 }, sheen);
-  // Clamshell is polished: a crisp highlight inside a softer glow, and a faint
-  // reflection near the lower edge.
-  const gloss = el("radialGradient", { id: "gw-gloss" }, defs);
-  el("stop", { offset: "0%", "stop-color": "#fff", "stop-opacity": 1 }, gloss);
-  el("stop", { offset: "35%", "stop-color": "#fff", "stop-opacity": 0.9 }, gloss);
-  el("stop", { offset: "60%", "stop-color": "#fff", "stop-opacity": 0.25 }, gloss);
-  el("stop", { offset: "100%", "stop-color": "#fff", "stop-opacity": 0 }, gloss);
-  const glow = el("radialGradient", { id: "gw-glow" }, defs);
-  el("stop", { offset: "0%", "stop-color": "#fff", "stop-opacity": 0.7 }, glow);
-  el("stop", { offset: "100%", "stop-color": "#fff", "stop-opacity": 0 }, glow);
-  const refl = el("radialGradient", { id: "gw-refl", cx: "50%", cy: "50%", r: "50%" }, defs);
-  el("stop", { offset: "84%", "stop-color": "#fff", "stop-opacity": 0 }, refl);
-  el("stop", { offset: "93%", "stop-color": "#fff", "stop-opacity": 0.5 }, refl);
-  el("stop", { offset: "100%", "stop-color": "#fff", "stop-opacity": 0 }, refl);
-  const shade = el("radialGradient", { id: "gw-rim", cx: "50%", cy: "50%", r: "50%" }, defs);
-  el("stop", { offset: "70%", "stop-color": "#8a7f68", "stop-opacity": 0 }, shade);
-  el("stop", { offset: "100%", "stop-color": "#8a7f68", "stop-opacity": 0.18 }, shade);
+  // Everything below is drawn as circles on the stone's own centre, with the
+  // direction of the light coming from where each gradient is centred, so no
+  // effect can stick out past the stone or make it look shifted.
+  const grad = (id: string, stops: [string, string, number][], o: Record<string, string> = {}) => {
+    const g = el("radialGradient", { id, ...o }, defs);
+    for (const [off, color, op] of stops) el("stop", { offset: off, "stop-color": color, "stop-opacity": op }, g);
+  };
+  // Slate body for each finish (matte uses the style's own "gb").
+  const slateBody: Record<SlateFinish, [string, string][]> = {
+    matte: L.black,
+    satin: [["0%", "#5d5d62"], ["26%", "#343438"], ["68%", "#1a1a1c"], ["100%", "#0d0d0e"]],
+    polished: [["0%", "#45454a"], ["22%", "#1f1f22"], ["66%", "#0c0c0d"], ["100%", "#040404"]],
+  };
+  for (const f of Object.keys(slateBody) as SlateFinish[]) {
+    const g = el("radialGradient", { id: `gb-${f}`, cx: "38%", cy: "32%", r: "70%", fx: "34%", fy: "27%" }, defs);
+    for (const [o, c] of slateBody[f]) el("stop", { offset: o, "stop-color": c }, g);
+  }
+  // Light from the board bouncing onto the lower-right edge.
+  const bounce = { cx: "40%", cy: "37%", r: "64%" };
+  grad("gb-bounce", [["80%", "#e8dcc4", 0], ["100%", "#e8dcc4", 0.17]], bounce);
+  grad("gw-bounce", [["78%", "#fff", 0], ["100%", "#fff", 0.4]], bounce);
+  // A wide, dim sheen (matte/satin) and a crisp highlight (polished/gloss).
+  grad("g-sheen", [["0%", "#fff", 1], ["100%", "#fff", 0]]);
+  grad("g-spot", [["0%", "#fff", 1], ["35%", "#fff", 0.9], ["60%", "#fff", 0.25], ["100%", "#fff", 0]]);
+  // Clamshell: slightly shaded rim.
+  grad("gw-rim", [["70%", "#8a7f68", 0], ["100%", "#8a7f68", 0.18]], { cx: "50%", cy: "50%", r: "50%" });
 
   // Clamshell growth stripes: many fine, nearly parallel bands of slightly uneven
   // spacing and strength, all bowing the same way, like a real hamaguri stone.
@@ -307,20 +323,27 @@ export function drawStone(parent: Element, x: number, y: number, black: boolean,
     stroke: stoneEdge(black), "stroke-width": L.edgeWidth,
   }, parent);
   if (!L.shellLines) return;
+  const ell = (cx: number, cy: number, rx: number, ry: number, fill: string, opacity: number, rot: number) =>
+    el("ellipse", { cx: x + cx, cy: y + cy, rx, ry, fill, opacity, transform: `rotate(${rot} ${x + cx} ${y + cy})` }, parent);
   if (black) {
-    // Slate is matte: a wide, dim sheen rather than a bright spot, and a faint lit rim.
-    el("ellipse", { cx: x - 0.13, cy: y - 0.15, rx: 0.24, ry: 0.17, fill: "url(#gb-sheen)", transform: `rotate(-32 ${x - 0.13} ${y - 0.15})` }, parent);
-    el("circle", { cx: x + 0.03, cy: y + 0.04, r: R - 0.01, fill: "url(#gb-rim)" }, parent);
+    const f = current.slate ?? "matte";
+    if (f !== "matte") el("circle", { cx: x, cy: y, r: R, fill: `url(#gb-${f})` }, parent);
+    if (f === "matte") ell(-0.13, -0.15, 0.24, 0.17, "url(#g-sheen)", 0.11, -32);
+    if (f === "satin") { ell(-0.12, -0.14, 0.25, 0.18, "url(#g-sheen)", 0.16, -32); ell(-0.15, -0.18, 0.11, 0.065, "url(#g-sheen)", 0.35, -35); }
+    if (f === "polished") { ell(-0.12, -0.14, 0.26, 0.19, "url(#g-sheen)", 0.1, -32); ell(-0.15, -0.19, 0.1, 0.055, "url(#g-spot)", 0.85, -35); }
+    el("circle", { cx: x, cy: y, r: R, fill: "url(#gb-bounce)" }, parent);
     return;
   }
+  const f = current.shell ?? "gloss";
   const angle = ((seed * 37) % 70) - 35;
   el("use", {
     href: `#shell${Math.abs(seed) % SHELL_VARIANTS}`, x: x - R, y: y - R, width: 2 * R, height: 2 * R,
-    transform: `rotate(${angle} ${x} ${y})`,
+    transform: `rotate(${angle} ${x} ${y})`, opacity: f === "satin" ? 1 : f === "gloss" ? 0.85 : 0.95,
   }, parent);
   el("circle", { cx: x, cy: y, r: R - 0.005, fill: "url(#gw-rim)" }, parent);
-  // Polish: a wide soft glow, a sharp highlight, and a thin reflected arc at the lower right.
-  el("ellipse", { cx: x - 0.12, cy: y - 0.15, rx: 0.27, ry: 0.19, fill: "url(#gw-glow)", transform: `rotate(-32 ${x - 0.12} ${y - 0.15})` }, parent);
-  el("ellipse", { cx: x - 0.15, cy: y - 0.19, rx: 0.13, ry: 0.075, fill: "url(#gw-gloss)", transform: `rotate(-35 ${x - 0.15} ${y - 0.19})` }, parent);
-  el("path", { d: `M ${x + 0.09} ${y + 0.38} A ${R - 0.07} ${R - 0.07} 0 0 0 ${x + 0.38} ${y + 0.09}`, fill: "none", stroke: "#fff", "stroke-width": 0.05, "stroke-opacity": 0.22, "stroke-linecap": "round" }, parent);
+  el("circle", { cx: x, cy: y, r: R, fill: "url(#gw-bounce)", opacity: f === "satin" ? 0.55 : f === "gloss" ? 1 : 0.8 }, parent);
+  if (f === "satin") { ell(-0.11, -0.14, 0.3, 0.21, "url(#g-sheen)", 0.5, -32); return; }
+  ell(-0.12, -0.15, 0.27, 0.19, "url(#g-sheen)", f === "gloss" ? 0.75 : 0.65, -32);
+  ell(-0.15, -0.19, f === "gloss" ? 0.14 : 0.13, f === "gloss" ? 0.08 : 0.075, "url(#g-spot)", 1, -35);
+  if (f === "gloss") ell(0.17, 0.2, 0.05, 0.03, "url(#g-spot)", 0.5, -35);
 }
