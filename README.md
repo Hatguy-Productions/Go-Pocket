@@ -1,113 +1,129 @@
 # Go Pocket
 
-Play Go against KataGo on an Android handheld, fully offline. Built for the
-**Retroid Pocket 6**: landscape layout, the built-in controller, and KataGo
-running on the device's graphics chip.
+**Play Go against KataGo anywhere, even offline.** Go Pocket is a free Go (Weiqi / Baduk) app that runs in your browser and installs like a normal app on phones, tablets, handheld consoles and computers. The computer opponent is [KataGo](https://github.com/lightvector/KataGo), one of the strongest Go programs, running right on your device. Its levels play like real people of each rank, from beginner to dan.
 
-- Opponents from **20 kyu to 9 dan** that play like real people of that rank
-  (KataGo's human-style network), plus **Full strength**.
-- 9×9, 13×13 and 19×19; Chinese (default) or Japanese scoring; handicap and komi.
-- Undo, pass, resign; dead stones are marked for you at the end (click/press to change).
-- The tuned stone sound with all its sliders, and the board and stone styles.
-- Your game is saved automatically; close the app and continue later.
-- Works with touch or the controller.
+**▶ Play now: <https://hatguy-productions.github.io/go-pocket/>**
 
-This is a separate project from the PC version (`go-game`). It has no server, no
-online play, history or puzzles; everything runs on the handheld.
+It was designed for Android gaming handhelds with a built-in controller, such as the Retroid Pocket, and works just as well with touch, a mouse or a keyboard.
+
+## Features
+
+**Play**
+- Against the computer, from **20 kyu to 9 dan** (it plays like a human of that rank) plus a **full-strength** level.
+- Against a **friend online**: host a game and share a 5-character code or an invite link. No account needed.
+- **Two players on one device**, passing it back and forth.
+- 9×9, 13×13 and 19×19 boards, Chinese (area) or Japanese (territory) scoring, handicap stones and komi.
+- Undo, pass, resign, and automatic dead-stone marking at the end of the game.
+
+**Learn and improve**
+- **Lessons** for beginners: liberties and capturing, atari, ko, ladders, nets, life and death (eyes), and counting.
+- **Game review** with KataGo: who was ahead at each move, your mistakes, better moves and what they lead to, territory, move numbers, and an **accuracy** score for both players.
+- **Puzzles made from your own mistakes**, brought back over time (spaced repetition) until you've mastered them.
+- **Profile** with an **estimated rank**, records against each level and each friend, and charts of your rank and accuracy over time.
+
+**Your games**
+- **Match history** of finished games, each ready to review.
+- **SGF export and import**: save games to share or open in other Go software, and load other games (pro games, for example) to review.
+- **Several profiles** on one device, each with its own games, progress and settings, plus **backup and restore** to a file.
+
+**Comfort**
+- Full **controller** support, plus touch, mouse and keyboard.
+- Board and stone styles, a natural stone sound with adjustable settings, and optional **rumble**.
+- Works **offline** once installed (online play needs internet, of course).
+
+## Getting started
+
+1. Open **<https://hatguy-productions.github.io/go-pocket/>** in **Chrome** (or another modern browser).
+2. Install it to get a home-screen icon and full-screen play:
+   - **Android:** Chrome menu (⋮) → *Add to Home screen* / *Install app*.
+   - **iPhone/iPad:** Share → *Add to Home Screen*.
+   - **Computer:** the install icon in Chrome's address bar.
+3. Pick an opponent and board size on the home screen, and press **Start game**.
+   - The first time, Go Pocket offers to download KataGo's **human-style network** (about 99 MB), which the ranked levels use. The **full-strength network** (about 96 MB) is an optional extra download under *Settings*. Both are downloaded once and kept on the device.
+   - Until then, a small built-in network is used, so you can play straight away.
+4. New to Go? Start with **Lessons** on the home screen.
+
+The badge at the top of the home screen shows how KataGo is running: **GPU** (fastest), **CPU**, or **Built-in AI** if KataGo can't run on the device. *Settings* explains why.
+
+### Playing a friend online
+
+1. Both players open Go Pocket and choose **Play a friend**.
+2. One player picks **Host a game** and shares the code (or **Share invite** for a link).
+3. The other picks **Join a game** and enters the code.
+
+The game uses the host's board size, rules and colour settings. After the game, **Rematch** starts another with colours swapped. If someone's connection drops, **Continue** on the home screen rejoins the game.
 
 ## Controls
 
 | In a game | |
 |---|---|
 | D-pad / left stick | Move the cursor |
-| **A** | Place a stone (when scoring: mark a group dead/alive) |
-| **B** | Undo your last move |
+| **A** | Place a stone (when scoring: mark a group dead or alive) |
+| **B** | Undo |
 | **X** | Pass (when scoring: accept the score) |
 | **Y** | When scoring: resume play |
-| **Start** | Menu (resume, pass, undo, resign, new game, settings) |
+| **Start** | Menu |
 | **Select** | Settings |
 
-In menus, the D-pad moves between items, **A** selects, **B** goes back, and
-left/right change options and sliders. If A and B feel swapped, turn on
-**Settings → Controller → Swap A and B**. The keyboard works too (arrows,
-Enter, Backspace, P to pass, M for the menu).
+| In game review | |
+|---|---|
+| Left / right | Previous / next move |
+| Up / down | 10 moves back / forward |
+| **L** / **R** | Previous / next mistake |
+| **A** | Show KataGo's idea (the best continuation) |
+| **Y** | Territory |
+| **X** | Move numbers |
+| **B** | Done |
 
-## Getting it onto the Pocket 6
+In menus, the D-pad moves between items, **A** selects, **B** goes back, and left/right change options. If A and B feel swapped, turn on *Settings → Controller → Swap A and B*. On a keyboard, use the arrow keys, Enter and Backspace.
 
-The app is a web app that installs like a normal app and then works without
-internet. It needs to be put on the web once, for free, on GitHub Pages. You
-don't need to install anything on your PC.
+## Privacy
 
-1. **Make a GitHub account** at <https://github.com> (free) and sign in.
-2. **Create a repository**: the **+** at the top right → *New repository*.
-   Name it `go-pocket`, set it to **Public**, and click *Create repository*.
-3. **Upload the project**: on the new repository's page, click
-   *uploading an existing file*. Unzip `go-pocket.zip` on your PC, open the
-   `go-pocket` folder, select **everything inside it** (including the
-   `.github` folder) and drag it onto the page. Click *Commit changes*.
-4. **Turn on Pages**: repository *Settings* → *Pages* → under *Build and
-   deployment*, set **Source** to **GitHub Actions**.
-5. **Wait for the build**: open the *Actions* tab. "Build and publish" runs for
-   about two minutes. When it shows a green tick, click it; the link to your
-   app is shown under *deploy*. It looks like
-   `https://YOUR-NAME.github.io/go-pocket/`.
-   (If it ran before you turned on Pages and failed, click *Re-run all jobs*.)
-6. **On the Pocket 6** (on Wi-Fi): open that link in **Chrome**.
-   - Pick a level and press **Start game**. The first time, it offers to
-     download the human-style network (99 MB). Say yes and wait for it to finish.
-   - Optional: *Settings → Computer opponent* to also download the
-     full-strength network (96 MB) for the Full strength level.
-   - Chrome menu (⋮) → **Add to Home screen** / **Install app**. Open Go Pocket
-     from its new icon: it runs fullscreen and works offline from now on.
+Everything (profiles, games, reviews, puzzles and settings) is stored only on your device. There are no accounts and no tracking.
 
-The badge on the home screen shows what's running: **KataGo · GPU** (fastest),
-**KataGo · CPU**, or **Built-in AI** if KataGo couldn't start (Settings shows
-why).
+For online games, a small matchmaking service introduces the two devices using the game code. When possible, the devices then talk to each other directly. The service doesn't keep names, moves or games, and game rooms are deleted after a day.
 
-### Updating
+## For developers
 
-Upload the changed files to the repository the same way. The app rebuilds
-automatically, and the Pocket 6 picks up the new version the next time you open
-it while online. Your saved game, settings and downloaded networks are kept.
+Go Pocket is a TypeScript web app built with [Vite](https://vite.dev/), with no framework.
 
-## Trying it on your PC first (optional)
+```bash
+npm install
+npm run dev      # development server; open the address it prints
+npm run build    # production build into dist/
+npm run check    # type-check
+```
 
-With Node.js installed: open a terminal in the `go-pocket` folder and run
-`npm install`, then `npm run dev`, and open the address it prints in Chrome.
+KataGo's larger networks aren't in the repository. The GitHub Actions workflow downloads them into `public/models/` during the build (see `.github/workflows/deploy.yml`). Without them, the app falls back to the bundled small network.
 
-## How it works
+### How it works
 
-- **KataGo in the browser.** The engine is the open-source browser KataGo from
-  [web-katrain](https://github.com/Sir-Teo/web-katrain) (MIT licence, copied
-  unchanged into `src/katrain/`, see `src/katrain/LICENSE`). It runs KataGo
-  networks with TensorFlow.js on the GPU (WebGPU) or, failing that, the CPU
-  (WebAssembly).
-- **Human-style levels.** For each move, KataGo runs a small search with the
-  built-in 3.8 MB network and asks the human-style network what a player of the
-  chosen rank would play. It then picks a move the same way KataGo's own human-bot
-  configuration does (`humanSLChosenMoveProp = 1`, temperature 0.85 → 0.7).
-- **Full strength.** A 600-visit search with the 96 MB full-strength network.
-- **Networks.** Downloaded once from KataGo's official sources and kept in the
-  browser's storage on the device. Delete or re-download them in Settings.
-- **Fallback.** If KataGo can't run, the small built-in AI plays instead so the
-  app always works.
-- The computer always takes at least 3 seconds per move.
+- **KataGo in the browser.** The engine comes from [web-katrain](https://github.com/Sir-Teo/web-katrain), included unchanged in `src/katrain/`. It runs KataGo networks with TensorFlow.js, on the GPU through WebGPU or on the CPU through WebAssembly.
+- **Human-like levels.** For each move, KataGo searches with a small network, then asks the human-style network what a player of the chosen rank would play. The move is chosen the same way as in KataGo's own human-style bot configuration.
+- **Offline.** A service worker caches the app; downloaded networks are kept in the browser's storage.
+- **Online play.** Devices find each other through a small Cloudflare Worker (`matchmaker/`), which uses one Durable Object per game code. Once introduced, they connect directly with WebRTC. If a direct connection isn't possible, game messages are relayed through the Worker.
 
-## Project layout
+### Project layout
 
 ```
-index.html              the page
-src/client/             app (main.ts), controller (gamepad.ts), AI glue (engine.ts),
-                        network downloads (networks.ts), sound, styles, built-in AI
-src/ai/katago.ts        connects the app to the KataGo engine
-src/katrain/            KataGo browser engine from web-katrain (MIT)
-src/shared/             Go rules and SGF
-public/                 icons, manifest, service worker, bundled small network
-.github/workflows/      builds and publishes to GitHub Pages
-tools/dev-server.mjs    test server used during development without npm
+index.html              the app's page
+src/client/             the app: screens, game flow, controller, sound, styles,
+                        lessons, puzzles, profiles, history, online play
+src/ai/                 connects the app to the KataGo engine
+src/katrain/            KataGo browser engine from web-katrain (MIT licence)
+src/shared/             Go rules, scoring, SGF, review analysis, puzzles, stats
+public/                 icons, web app manifest, service worker, small network
+matchmaker/             Cloudflare Worker that introduces online players
+.github/workflows/      builds the app and publishes it to GitHub Pages
 ```
+
+### Running your own copy
+
+1. Fork the repository and enable **GitHub Pages** with **GitHub Actions** as the source (*Settings → Pages*).
+2. Online play needs your own matchmaker: deploy `matchmaker/` as a Cloudflare Worker (see `matchmaker/README.md`). Then set its address in `src/client/net.ts` and your site's address in `matchmaker/wrangler.toml` (`ALLOWED_ORIGINS`).
 
 ## Credits
 
-KataGo and its networks: David J Wu (lightvector) and contributors.
-Browser engine: web-katrain by Sir-Teo and contributors (MIT).
+- **KataGo** and its neural networks: David J. Wu (lightvector) and the KataGo contributors. See [KataGo](https://github.com/lightvector/KataGo) and [katagotraining.org](https://katagotraining.org/) for their licences.
+- **Browser engine:** [web-katrain](https://github.com/Sir-Teo/web-katrain) by Sir-Teo and contributors (MIT licence, see `src/katrain/LICENSE`).
+- **TensorFlow.js** by Google (Apache 2.0).

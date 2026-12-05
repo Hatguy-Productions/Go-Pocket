@@ -20,6 +20,12 @@ export interface HistoryGame {
   opponent?: string;
   /** Two players on this device. */
   local?: boolean;
+  /** Loaded from an SGF file (not your game: no stats or puzzles). */
+  imported?: boolean;
+  blackName?: string;
+  whiteName?: string;
+  /** The result as written in the file, e.g. "B+3.5". */
+  resultText?: string;
   /** Who won (null = draw) and how. */
   winner: Color | null;
   reason: "resign" | "score";

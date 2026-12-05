@@ -24,6 +24,7 @@ import { Msg, isMsg, mergeMoves, sameSet, defaultName, cleanName, PROTOCOL } fro
 import * as profiles from "./profile.js";
 import { pkey } from "./profile.js";
 import { estimateRank, summarize, StatGame } from "../shared/stats.js";
+import { toSgf, fromSgf, parseResult } from "../shared/sgf.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -71,6 +72,39 @@ let game = new Game({ size: (session?.settings.size ?? 19) as 9 | 13 | 19 });
 let prefs: Prefs = { level: DEFAULT_LEVEL, size: 19, color: "black", handicap: 0, rules: "chinese", komi: null, ...(store.get<Prefs>("pocket.prefs") || {}) };
 type View = "home" | "game" | "settings" | "review" | "history" | "puzzles" | "lessons" | "friend" | "profile";
 let view: View = "home";
+
+// If startup fails, say so on screen (with the reason) instead of leaving dead buttons.
+let booted = false;
+window.addEventListener("error", (e) => {
+  if (booted || document.getElementById("boot-error")) return;
+  const box = document.createElement("div");
+  box.id = "boot-error";
+  box.style.cssText = "position:fixed;left:8px;right:8px;bottom:8px;z-index:99;background:#43291f;color:#f4f1ea;padding:10px 12px;border-radius:10px;font:14px/1.4 system-ui,sans-serif";
+  box.textContent = `Go Pocket didn't start properly. Refresh the page, or close and reopen the app. If it keeps happening, send this to Claude: ${e.message}`;
+  document.body.appendChild(box);
+});
+
+// ---------- Offline support and updates ----------
+// Registered first thing, so that even if something later in startup fails,
+// the app still finds and switches to a newer (fixed) version by itself.
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register(new URL("sw.js", document.baseURI))
+    .then((reg) => {
+      // Look for updates whenever the app comes back to the foreground (when online).
+      document.addEventListener("visibilitychange", () => { if (!document.hidden && navigator.onLine) void reg.update().catch(() => undefined); });
+    })
+    .catch((e) => console.warn("Service worker:", e));
+  // A new version finished installing in the background.
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) return; // first install, nothing to switch
+    let midGame = false;
+    try { midGame = view === "game" && session?.phase === "playing"; } catch { /* startup didn't finish */ }
+    if (midGame) toast("Go Pocket was updated. Close and reopen it to use the new version (your game is saved).", 7000);
+    else location.reload();
+  });
+}
+
 let settingsReturn: View = "home";
 let engine: AiEngine = new SimpleEngine("Starting…");
 let katago: (AiEngine & { setUrls(u: unknown): void }) | null = null;
@@ -1002,7 +1036,7 @@ const reviewKey = (s: Session) => JSON.stringify([s.settings, s.moves]);
 const pointName = (p: Point, n: number) => (p ? coordName(p[0], p[1], n) : "pass");
 const pctStr = (x: number) => (x >= 0.995 ? ">99%" : x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
 
-interface ReviewSource { id: string | null; settings: GameSettings; moves: Move[]; aiColor: Color; level: string; opponent?: string; local?: boolean }
+interface ReviewSource { id: string | null; settings: GameSettings; moves: Move[]; aiColor: Color; level: string; opponent?: string; local?: boolean; names?: [string, string] }
 
 /** Review the game that just finished. */
 async function openReview() {
@@ -1029,7 +1063,7 @@ async function openReviewFor(src: ReviewSource, from: View) {
     const profile = level.profile ?? "rank_5k";
     review = {
       key, id: src.id, aiColor: src.aiColor, from, settings: src.settings, moves: src.moves, focus: other(src.aiColor) as Color,
-      names: src.local ? [colorName(other(src.aiColor)), colorName(src.aiColor)] : ["You", src.opponent ?? "CPU"],
+      names: src.names ?? (src.local ? [colorName(other(src.aiColor)), colorName(src.aiColor)] : ["You", src.opponent ?? "CPU"]),
       local: !!src.local,
       humanProfile: profile, rankLabel: profile.replace("rank_", "").replace("k", " kyu").replace("d", " dan"),
       turns, k: 0, view: new Game(src.settings), showPv: false, showTerr: false, running: false, run: 0,
@@ -1576,6 +1610,12 @@ $("ls-next").onclick = () => lessonNext();
 $("ls-retry").onclick = () => loadStep();
 $("rumble-test").onclick = () => rumble("test");
 $("history-back").onclick = () => show("home");
+$("hist-import").onclick = () => $<HTMLInputElement>("sgf-file").click();
+$<HTMLInputElement>("sgf-file").addEventListener("change", (e) => {
+  const files = [...((e.target as HTMLInputElement).files ?? [])];
+  (e.target as HTMLInputElement).value = "";
+  if (files.length) void importSgfFiles(files);
+});
 $("hist-clear").onclick = async () => {
   if (!(await confirmBox("Delete every saved game and review? Puzzles made from them are deleted too."))) return;
   await matches.deleteAll().catch(() => undefined);
@@ -1628,24 +1668,6 @@ document.addEventListener("pointerdown", (e) => { if ((e as PointerEvent).pointe
 
 startInput(onPad, (name) => { if (name) toast("Controller connected"); });
 
-// ---------- Offline support ----------
-if ("serviceWorker" in navigator && location.protocol !== "file:") {
-  const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register(new URL("sw.js", document.baseURI))
-    .then((reg) => {
-      // Look for updates whenever the app comes back to the foreground (when online).
-      document.addEventListener("visibilitychange", () => { if (!document.hidden && navigator.onLine) void reg.update().catch(() => undefined); });
-    })
-    .catch((e) => console.warn("Service worker:", e));
-  // A new version finished installing in the background.
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!hadController) return; // first install, nothing to switch
-    const midGame = view === "game" && session?.phase === "playing";
-    if (midGame) toast("Go Pocket was updated. Close and reopen it to use the new version (your game is saved).", 7000);
-    else location.reload();
-  });
-}
-
 // ---------- Boot ----------
 applyStyle();
 if (session && session.phase !== "over" && session.moves.length) game = new Game({ size: session.settings.size });
@@ -1664,6 +1686,7 @@ function historyResult(g: HistoryGame): { text: string; won: boolean | null } {
   const you = other(g.aiColor);
   if (g.winner === null) return { text: "Draw", won: null };
   const won = g.winner === you;
+  if (g.imported) return { text: g.resultText ? `Result ${g.resultText}` : "Loaded game", won: null };
   if (g.local) {
     if (g.winner === null) return { text: "Draw", won: null };
     const w = colorName(g.winner);
@@ -1694,8 +1717,12 @@ async function openHistory() {
     const acc = g.accuracy ? `${g.accuracy.you}% accuracy`
       : g.reviewed ? `Review ${Math.round((g.reviewed / (g.moveCount + 1)) * 100)}% done` : "Not reviewed";
     b.innerHTML = `<span class="h-top"><span class="h-res ${r.won === null ? "" : r.won ? "won" : "lost"}">${r.text}</span><span class="h-date">${fmtDate(g.date)}</span></span>`
-      + `<span class="h-sub">${n}×${n} · ${g.local ? "two players" : `vs ${g.opponent ? escapeHtml(g.opponent) : levelName(g.level)}`} · ${g.moveCount} moves · ${acc}</span>`;
-    const src = () => ({ id: g.id, settings: g.settings, moves: matches.decodeMoves(g.moves), aiColor: g.aiColor, level: g.level, opponent: g.opponent, local: g.local });
+      + `<span class="h-sub">${n}×${n} · ${g.imported ? `${escapeHtml(g.blackName || "Black")} vs ${escapeHtml(g.whiteName || "White")}` : g.local ? "two players" : `vs ${g.opponent ? escapeHtml(g.opponent) : levelName(g.level)}`} · ${g.moveCount} moves · ${acc}</span>`;
+    const src = (): ReviewSource => ({
+      id: g.id, settings: g.settings, moves: matches.decodeMoves(g.moves), aiColor: g.aiColor, level: g.level, opponent: g.opponent,
+      local: g.local || g.imported,
+      names: g.imported ? [g.blackName || "Black", g.whiteName || "White"] : undefined,
+    });
     b.onclick = () => void openReviewFor(src(), "history");
     const preview = () => { try { historyPreview = new Game(g.settings, src().moves); renderBoard(); } catch { /* ignore */ } };
     b.addEventListener("focus", preview);
@@ -1716,7 +1743,13 @@ async function openHistory() {
       if (next) next.focus(); else focusFirst($("history"));
       renderHistoryStorage();
     };
-    row.append(b, del);
+    const exp = document.createElement("button");
+    exp.className = "hist-del";
+    exp.dataset.nav = "";
+    exp.textContent = "SGF";
+    exp.title = "Save as an SGF file";
+    exp.onclick = () => void exportSgf(g);
+    row.append(b, exp, del);
     list.appendChild(row);
   }
   if (games[0]) { historyPreview = new Game(games[0].settings, matches.decodeMoves(games[0].moves)); renderBoard(); }
@@ -1781,7 +1814,7 @@ async function makePuzzlesFor(id: string, settings: GameSettings, moves: Move[],
 
 /** Make puzzles for games reviewed before puzzles existed. */
 async function backfillPuzzles() {
-  const games = (await matches.listGames()).filter((g) => g.accuracy && g.puzzles === undefined && !g.local);
+  const games = (await matches.listGames()).filter((g) => g.accuracy && g.puzzles === undefined && !g.local && !g.imported);
   pz.making = games.length;
   for (const g of games) {
     try {
@@ -2639,7 +2672,7 @@ function profileBack() {
 
 function statGames(list: HistoryGame[]): StatGame[] {
   return list.map((g) => ({
-    date: g.date, level: g.level, opponent: g.opponent, local: g.local, winner: g.winner, aiColor: g.aiColor,
+    date: g.date, level: g.level, opponent: g.opponent, local: g.local || g.imported, winner: g.winner, aiColor: g.aiColor,
     size: g.settings.size, handicap: g.settings.handicap ?? 0, accuracy: g.accuracy?.you,
   }));
 }
@@ -2707,7 +2740,8 @@ async function renderProfile() {
     ? `<p class="pf-rank">About <b>${rank.label}</b></p><p class="note">Estimated from your last ${rank.games} games against the computer: likely between ${rank.low} and ${rank.high}. It firms up the more you play.</p>`
     : `<p class="pf-rank">Rank: <b>not yet known</b></p><p class="note">Play at least 5 finished games against the computer and Go Pocket will estimate your rank.</p>`);
   const t = sum.total;
-  parts.push(`<p>${t.wins + t.losses + t.draws} games saved · ${t.wins} won · ${t.losses} lost${t.draws ? ` · ${t.draws} drawn` : ""}</p>`);
+  const nGames = t.wins + t.losses + t.draws;
+  parts.push(`<p>${nGames} game${nGames === 1 ? "" : "s"} saved · ${t.wins} won · ${t.losses} lost${t.draws ? ` · ${t.draws} drawn` : ""}</p>`);
   if (sum.accuracy) {
     const a = sum.accuracy;
     const trend = a.earlier === null ? "" : a.recent > a.earlier ? ` (up from ${a.earlier}%)` : a.recent < a.earlier ? ` (down from ${a.earlier}%)` : " (same as before)";
@@ -2938,4 +2972,82 @@ function wireChartReadouts(root: HTMLElement) {
     chart.addEventListener("pointerover", show);
     chart.addEventListener("click", show);
   }
+}
+
+booted = true;
+
+// ---------- SGF files ----------
+/** Hand a file to the person: the share sheet on phones, a download elsewhere. */
+async function saveFile(blob: Blob, fname: string, title: string): Promise<void> {
+  try {
+    const f = new File([blob], fname, { type: blob.type });
+    if (navigator.canShare?.({ files: [f] }) && navigator.share) {
+      await navigator.share({ files: [f], title });
+      return;
+    }
+  } catch (e) {
+    if ((e as Error).name === "AbortError") return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30_000);
+  toast(`Saved ${fname}.`, 4000);
+}
+
+function sgfNames(g: HistoryGame): [string, string] {
+  if (g.imported) return [g.blackName || "Black", g.whiteName || "White"];
+  if (g.local) return ["Black", "White"];
+  const me = profiles.activeProfile().name;
+  const them = g.opponent ?? (findLevel(g.level).profile ? `KataGo (${levelName(g.level)})` : "KataGo (full strength)");
+  return g.aiColor === WHITE ? [me, them] : [them, me];
+}
+
+async function exportSgf(g: HistoryGame) {
+  let game: Game;
+  try { game = new Game(g.settings, matches.decodeMoves(g.moves)); }
+  catch { return toast("Couldn't read that game."); }
+  const [blackName, whiteName] = sgfNames(g);
+  const resultText = g.imported ? g.resultText
+    : g.winner === null ? "0"
+    : `${g.winner === BLACK ? "B" : "W"}+${g.reason === "resign" ? "R" : g.margin ?? ""}`;
+  const d = new Date(g.date);
+  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const text = toSgf(game, { blackName, whiteName, resultText, date });
+  const safe = (t: string) => t.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 20) || "player";
+  await saveFile(new Blob([text], { type: "application/x-go-sgf" }), `${date}-${safe(blackName)}-vs-${safe(whiteName)}.sgf`, "Go game (SGF)");
+}
+
+async function importSgfFiles(files: File[]) {
+  let added = 0;
+  const problems: string[] = [];
+  for (const f of files) {
+    try {
+      if (f.size > 2_000_000) throw new Error("file is too big");
+      const sgf = fromSgf(await f.text());
+      if (!sgf.moves.length) throw new Error("no moves");
+      const r = parseResult(sgf.info.resultText);
+      // SGF dates are calendar days ("2024-05-01"): read them as midday local time.
+      const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(sgf.info.date ?? "");
+      const date = dm ? new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), 12).getTime() : (f.lastModified || Date.now());
+      await matches.addGame({
+        date, settings: sgf.settings, aiColor: WHITE, level: LOCAL, imported: true,
+        blackName: sgf.info.blackName?.slice(0, 40), whiteName: sgf.info.whiteName?.slice(0, 40),
+        resultText: sgf.info.resultText?.slice(0, 20),
+        winner: r ? r.winner : null, reason: r?.resign ? "resign" : "score", margin: r?.margin ?? null,
+        moveCount: sgf.moves.length, moves: matches.encodeMoves(sgf.moves),
+      }, keepGames);
+      added++;
+      if (sgf.warnings.length) problems.push(`${f.name}: ${sgf.warnings.join("; ")}`);
+    } catch (e) {
+      problems.push(`${f.name}: ${(e as Error).message}`);
+    }
+  }
+  if (added) toast(`Loaded ${added} game${added === 1 ? "" : "s"}. Open one to review it.${problems.length ? ` (${problems.length} note${problems.length === 1 ? "" : "s"})` : ""}`, 5000);
+  if (problems.length) console.warn("SGF import:", problems);
+  if (!added) toast(`Couldn't load that file: ${problems[0]?.replace(/^[^:]*: /, "") ?? "unknown problem"}`, 6000);
+  if (view === "history") void openHistory();
 }

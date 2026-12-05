@@ -7,6 +7,11 @@
   <meta name="mobile-web-app-capable" content="yes">
   <title>Go Pocket</title>
   <link rel="manifest" href="/manifest.webmanifest">
+  <!-- iPhone / iPad "Add to Home Screen" -->
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="Go Pocket">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="icon" href="/icons/icon-192.png">
   <link rel="stylesheet" href="/src/client/style.css">
 </head>
@@ -107,10 +112,12 @@
       <div id="history" class="screen" hidden>
         <div class="title-row">
           <h1>Match history</h1>
+          <button id="hist-import" data-nav title="Load games from SGF files">Import SGF</button>
           <button id="history-back" data-nav>Back</button>
         </div>
         <p id="hist-empty" class="note" hidden>No finished games yet. Games are saved here when they end, so you can review them later.</p>
         <div id="hist-list" class="hist-list scroll"></div>
+        <input id="sgf-file" type="file" accept=".sgf,application/x-go-sgf" multiple hidden>
         <p id="hist-storage" class="note small"></p>
       </div>
       <!-- Profile -->

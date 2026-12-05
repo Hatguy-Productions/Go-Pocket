@@ -5,7 +5,7 @@ export interface StatGame {
   date: number;
   level: string;
   opponent?: string;
-  /** Two players on one device: not counted in your stats. */
+  /** Two players on one device, or a game loaded from a file: not counted in your stats. */
   local?: boolean;
   winner: Color | null;
   aiColor: Color;

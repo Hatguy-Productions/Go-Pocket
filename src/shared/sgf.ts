@@ -10,13 +10,15 @@ export interface SgfInfo {
   blackName?: string;
   whiteName?: string;
   result?: GameResult | null;
+  /** The RE[] text as written, e.g. "B+3.5", "W+R", "0" (overrides `result` when writing). */
+  resultText?: string;
   date?: string;
 }
 
 export function toSgf(game: Game, info: SgfInfo = {}): string {
   const s = game.settings;
   const props: string[] = [
-    "GM[1]", "FF[4]", "CA[UTF-8]", "AP[go-game:1.0]",
+    "GM[1]", "FF[4]", "CA[UTF-8]", "AP[Go Pocket:1.0]",
     `SZ[${s.size}]`, `KM[${s.komi}]`, `RU[${s.rules === "japanese" ? "Japanese" : "Chinese"}]`,
   ];
   if (info.date) props.push(`DT[${esc(info.date)}]`);
@@ -26,7 +28,7 @@ export function toSgf(game: Game, info: SgfInfo = {}): string {
     props.push(`HA[${s.handicap}]`);
     props.push("AB" + handicapPoints(s.size, s.handicap).map(([x, y]) => `[${sgfCoord(x, y)}]`).join(""));
   }
-  const res = resultString(info.result);
+  const res = info.resultText ?? resultString(info.result);
   if (res) props.push(`RE[${res}]`);
   const body = game.moves
     .map((m) => `;${m.color === BLACK ? "B" : "W"}[${m.type === "pass" ? "" : sgfCoord(m.x, m.y)}]`)
@@ -145,13 +147,26 @@ export function fromSgf(text: string): LoadedSgf {
   }
 
   let result: GameResult | null = null;
-  const re = root.RE?.[0];
-  if (re && /^[BW]\+R/i.test(re)) result = { winner: re[0].toUpperCase() === "B" ? BLACK : WHITE, reason: "resign" };
+  const re = (root.RE?.[0] || "").trim();
+  if (/^[BW]\+R/i.test(re)) result = { winner: re[0].toUpperCase() === "B" ? BLACK : WHITE, reason: "resign" };
 
   return {
     settings, moves, warnings,
-    info: { blackName: root.PB?.[0], whiteName: root.PW?.[0], date: root.DT?.[0], result },
+    info: { blackName: root.PB?.[0]?.trim() || undefined, whiteName: root.PW?.[0]?.trim() || undefined, date: root.DT?.[0], result, resultText: re || undefined },
   };
 }
 
 function other(c: Color): Color { return c === BLACK ? WHITE : BLACK; }
+
+/** Read an SGF result like "B+3.5", "W+R", "B+T", "0"/"Draw". */
+export function parseResult(re: string | undefined): { winner: Color | null; margin: number | null; resign: boolean } | null {
+  if (!re) return null;
+  const t = re.trim();
+  if (/^(0|draw|jigo)$/i.test(t)) return { winner: null, margin: null, resign: false };
+  const m = /^([BW])\+(.*)$/i.exec(t);
+  if (!m) return null;
+  const winner = m[1].toUpperCase() === "B" ? BLACK : WHITE;
+  const rest = m[2].trim();
+  const n = Number(rest);
+  return { winner, margin: rest && Number.isFinite(n) ? n : null, resign: /^r/i.test(rest) };
+}

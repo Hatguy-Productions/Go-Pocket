@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dev-build/
+public/tfjs/
+.DS_Store
+public/models/human.bin.gz
+public/models/strong.bin.gz
