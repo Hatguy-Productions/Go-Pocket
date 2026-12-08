@@ -25,10 +25,27 @@ button, input, select { font: inherit; color: inherit; }
   background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .screen.scroll { overflow-y: auto; scroll-behavior: smooth; }
 
+.board-wrap { position: relative; }
+.board svg { touch-action: none; }
+
+/* Portrait (phones held upright, tablets): the board goes edge to edge on top and
+   the buttons sit at the bottom, where thumbs reach. */
 @media (orientation: portrait) {
-  .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .board { height: auto; width: calc(100vw - 12px); max-width: none; max-height: 60dvh; }
+  .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); gap: 4px;
+    padding: max(2px, env(safe-area-inset-top)) max(2px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(2px, env(safe-area-inset-left)); }
+  .board { height: auto; width: calc(100vw - 4px); max-width: none; max-height: 60dvh; }
+  /* In a game the panel only needs the players, status and buttons, so the board
+     can take everything else (this mostly matters on tablets). */
+  body[data-view="game"] .board { width: min(calc(100vw - 4px), calc(100dvh - 16em)); max-height: none; }
+  #game.screen { padding: .35em .25em .1em; }
+  #controls button, #over button, #scoring button { min-height: 3em; }
 }
+
+/* Where the finger is aiming, shown over the board edge away from the finger. */
+.aim-label { position: absolute; left: 50%; top: 6px; transform: translateX(-50%); z-index: 5; pointer-events: none;
+  padding: .3em .8em; border-radius: 99px; background: rgba(20, 19, 17, .88); color: var(--ink);
+  font-weight: 700; font-size: .95em; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .4); }
+.aim-label.bottom { top: auto; bottom: 6px; }
 
 h1 { margin: 0; font-size: 1.25em; display: flex; align-items: center; gap: .45em; }
 h2 { margin: 0 0 .3em; font-size: 1.15em; }
@@ -152,6 +169,10 @@ body[data-board="night"] .b-last { stroke-opacity: .9; }
 .b-coord { fill: var(--grid); font-size: 0.38px; text-anchor: middle; dominant-baseline: central; opacity: var(--coord-op); }
 .b-hit { fill: transparent; cursor: pointer; }
 .b-ghost { opacity: .45; pointer-events: none; }
+.b-aiming { opacity: .75; }
+.b-aim { stroke: var(--accent); stroke-width: 0.07; opacity: .85; pointer-events: none; }
+.b-pending { opacity: .7; pointer-events: none; }
+.b-pending-ring { fill: none; stroke: var(--accent); stroke-width: 0.07; pointer-events: none; }
 .b-last { fill: none; stroke-width: 0.07; pointer-events: none; }
 .b-dead { opacity: .4; }
 .b-x { stroke: var(--danger); stroke-width: 0.08; pointer-events: none; }

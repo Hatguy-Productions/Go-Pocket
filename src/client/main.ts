@@ -132,6 +132,19 @@ function cycleMoveNums() {
   renderBoard();
 }
 let hover: [number, number] | null = null;
+
+// Touch screens: how a tap turns into a stone. On a 19×19 board a point is
+// smaller than a fingertip, so by default the first tap only shows the stone and
+// a second tap on the same point plays it.
+type TouchMode = "tap" | "confirm" | "drag";
+type TouchSizes = "19" | "13" | "all";
+let touchMode: TouchMode = store.get<TouchMode>("pocket.touchmode") ?? "confirm";
+let touchSizes: TouchSizes = store.get<TouchSizes>("pocket.touchsizes") ?? "19";
+let keepAwake = store.get<boolean>("pocket.awake") ?? true;
+/** A stone shown but not played yet ("tap twice"), tied to the position it was shown in. */
+let pending: { x: number; y: number; g: Game; len: number } | null = null;
+/** The point a finger is aiming at while it slides over the board. */
+let aim: [number, number] | null = null;
 /** How many finished games Match history keeps (oldest are dropped first). */
 const KEEP_OPTIONS = [50, 100, 200, 500, 1000];
 let keepGames = store.get<number>("pocket.keep") ?? 200;
@@ -172,6 +185,8 @@ function confirmBox(text: string): Promise<boolean> {
 let overlayStack: string[] = [];
 function show(v: View) {
   view = v;
+  document.body.dataset.view = v;
+  pending = null; aim = null;
   for (const id of ["home", "game", "settings", "review", "history", "puzzles", "lessons", "friend", "profile"]) $(id).hidden = id !== v;
   render();
   if (usingPad) focusFirst($(v));
@@ -281,6 +296,22 @@ function renderBoard() {
   if (inGame && target && canPlayAt(target[0], target[1])) {
     svg("circle", { cx: target[0], cy: target[1], r: 0.45, class: "b-ghost", fill: g.toMove === BLACK ? "#000" : "#fff" }, root);
   }
+  const tt = touchTarget();
+  if (tt && aim) {
+    // Sliding a finger: light up the row and column, and show the stone above the finger.
+    const [ax, ay] = aim;
+    svg("line", { x1: -0.5, y1: ay, x2: n - 0.5, y2: ay, class: "b-aim" }, root);
+    svg("line", { x1: ax, y1: -0.5, x2: ax, y2: n - 0.5, class: "b-aim" }, root);
+    if (tt.legal(ax, ay)) svg("circle", { cx: ax, cy: ay, r: 0.45, class: "b-ghost b-aiming", fill: tt.color === BLACK ? "#000" : "#fff" }, root);
+    else svg("rect", { x: ax - 0.5, y: ay - 0.5, width: 1, height: 1, rx: 0.15, class: "b-cursor b-cursor-bad" }, root);
+  } else if (tt && pendingOk(tt)) {
+    const { x: px, y: py } = pending!;
+    drawStone(svg("g", { class: "b-pending" }, root), px, py, tt.color === BLACK, g.idx(px, py));
+    svg("circle", { cx: px, cy: py, r: 0.5, class: "b-pending-ring" }, root);
+  }
+  showAimLabel(tt, n);
+  $("place").hidden = !(view === "game" && tt && !aim && pendingOk(tt));
+  updateWakeLock();
   if (practiceView && practice!.active && !topOverlay()) {
     const pc = practice!;
     if (target && g.isLegal(target[0], target[1], pc.color)) {
@@ -305,6 +336,8 @@ function renderBoard() {
 boardEl.addEventListener("click", (e) => {
   const t = e.target as Element;
   if (!t.classList.contains("b-hit")) return;
+  if (performance.now() < touchClickUntil) return; // already handled as a touch
+
   setPadMode(false);
   unlockAudio();
   onPoint(Number(t.getAttribute("data-x")), Number(t.getAttribute("data-y")));
@@ -315,6 +348,127 @@ boardEl.addEventListener("mousemove", (e) => {
   if (String(next) !== String(hover)) { hover = next; renderBoard(); }
 });
 boardEl.addEventListener("mouseleave", () => { hover = null; renderBoard(); });
+
+// ---------- Touch placement ----------
+/** How far above the fingertip the stone is shown while sliding (CSS pixels). */
+const AIM_UP = 48;
+let touchClickUntil = 0;
+let touch: { id: number; sx: number; sy: number; dragging: boolean; mode: TouchMode } | null = null;
+
+/** The board a tap would play on right now, if any, with its legality check. */
+function touchTarget(): { g: Game; color: Color; legal(x: number, y: number): boolean } | null {
+  if (topOverlay() || usingPad) return null;
+  if ((view === "puzzles" || view === "lessons") && practice?.active) {
+    const pc = practice;
+    return { g: pc.game, color: pc.color, legal: (x, y) => pc.game.isLegal(x, y, pc.color) };
+  }
+  if (view === "game" && session?.phase === "playing") return { g: game, color: game.toMove, legal: canPlayAt };
+  return null;
+}
+function pendingOk(t: { g: Game; legal(x: number, y: number): boolean }) {
+  const ok = !!pending && pending.g === t.g && pending.len === t.g.moves.length && t.legal(pending.x, pending.y);
+  if (!ok) pending = null;
+  return ok;
+}
+function modeFor(size: number): TouchMode {
+  if (touchMode === "tap") return "tap";
+  const applies = touchSizes === "all" || size >= (touchSizes === "13" ? 13 : 19);
+  return applies ? touchMode : "tap";
+}
+/** Board point under a screen position (snapping to the edge lines if just outside them). */
+function pointAt(cx: number, cy: number, n: number): [number, number] | null {
+  const el = boardEl.querySelector("svg");
+  const m = el?.getScreenCTM();
+  if (!m) return null;
+  const p = new DOMPoint(cx, cy).matrixTransform(m.inverse());
+  if (p.x < -0.75 || p.y < -0.75 || p.x > n - 0.25 || p.y > n - 0.25) return null;
+  const clamp = (v: number) => Math.min(n - 1, Math.max(0, Math.round(v)));
+  return [clamp(p.x), clamp(p.y)];
+}
+function touchPlay(x: number, y: number) {
+  pending = null;
+  aim = null;
+  onPoint(x, y);
+  renderBoard();
+}
+function showAimLabel(t: ReturnType<typeof touchTarget>, n: number) {
+  const lab = $("aim-label");
+  const text = t && aim ? coordName(aim[0], aim[1], n)
+    : t && pending ? `${coordName(pending.x, pending.y, n)} · tap again to place` : "";
+  lab.hidden = !text;
+  if (!text) return;
+  lab.textContent = text;
+  // Keep the label away from the finger: at the top unless aiming near the top.
+  const y = aim ? aim[1] : pending!.y;
+  lab.classList.toggle("bottom", y < n / 3);
+}
+$("place").onclick = () => { if (pending) touchPlay(pending.x, pending.y); };
+
+boardEl.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse" || touch) return;
+  if (usingPad) setPadMode(false);
+  const t = touchTarget();
+  if (!t) return;
+  unlockAudio();
+  const mode = modeFor(t.g.size);
+  touch = { id: e.pointerId, sx: e.clientX, sy: e.clientY, dragging: mode === "drag", mode };
+  try { boardEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  if (touch.dragging) { aim = pointAt(e.clientX, e.clientY - AIM_UP, t.g.size); renderBoard(); }
+});
+boardEl.addEventListener("pointermove", (e) => {
+  if (!touch || e.pointerId !== touch.id) return;
+  const t = touchTarget();
+  if (!t) return;
+  if (!touch.dragging && Math.hypot(e.clientX - touch.sx, e.clientY - touch.sy) > 12) touch.dragging = true;
+  if (!touch.dragging) return;
+  const next = pointAt(e.clientX, e.clientY - AIM_UP, t.g.size);
+  if (String(next) !== String(aim)) { aim = next; renderBoard(); }
+});
+boardEl.addEventListener("pointerup", (e) => {
+  if (!touch || e.pointerId !== touch.id) return;
+  const { dragging, mode } = touch;
+  touch = null;
+  touchClickUntil = performance.now() + 700;
+  const t = touchTarget();
+  if (!t) { aim = null; return renderBoard(); }
+  const pt = dragging ? aim : pointAt(e.clientX, e.clientY, t.g.size);
+  aim = null;
+  if (!pt || !t.legal(pt[0], pt[1])) { pending = null; return renderBoard(); }
+  const [x, y] = pt;
+  if (mode === "tap" || mode === "drag") return touchPlay(x, y);
+  // Tap twice: the second tap on the shown stone plays it. Sliding and lifting only moves the shown stone.
+  if (!dragging && pending && pending.x === x && pending.y === y && pendingOk(t)) return touchPlay(x, y);
+  pending = { x, y, g: t.g, len: t.g.moves.length };
+  renderBoard();
+});
+boardEl.addEventListener("pointercancel", (e) => {
+  if (!touch || e.pointerId !== touch.id) return;
+  touch = null; aim = null; renderBoard();
+});
+
+// ---------- Keep the screen on ----------
+// While a game or a review is under way, stop the phone dimming and locking.
+let wakeLock: { release(): Promise<void>; addEventListener(t: string, f: () => void): void } | null = null;
+let wakeWanted = false;
+function updateWakeLock() {
+  const want = keepAwake && !document.hidden && (
+    (view === "game" && !!session && session.phase !== "over") || (view === "review" && !!review?.running) || thinking);
+  if (want === wakeWanted) return;
+  wakeWanted = want;
+  const wl = (navigator as unknown as { wakeLock?: { request(t: "screen"): Promise<NonNullable<typeof wakeLock>> } }).wakeLock;
+  if (want) {
+    wl?.request("screen").then((l) => {
+      if (!wakeWanted) return void l.release().catch(() => undefined);
+      wakeLock = l;
+      l.addEventListener("release", () => { if (wakeLock === l) { wakeLock = null; wakeWanted = false; } });
+    }).catch(() => { wakeWanted = false; });
+  } else {
+    void wakeLock?.release().catch(() => undefined);
+    wakeLock = null;
+  }
+}
+// The phone drops the lock when the app is hidden; ask again when it comes back.
+document.addEventListener("visibilitychange", () => { if (document.hidden) { wakeWanted = false; wakeLock = null; } updateWakeLock(); });
 
 // ---------- Game flow ----------
 /** The colour this device is playing (in a two-player game: whoever's turn it is). */
@@ -602,6 +756,16 @@ const CYCLERS: Record<string, () => CyclerDef> = {
     label: "Move numbers in review", values: (["off", "last", "all"] as MoveNums[]).map((v) => ({ v, label: MOVENUM_LABEL[v] })),
     get: () => moveNums, set: (v) => { moveNums = v as MoveNums; store.set("pocket.movenums", moveNums); },
   }),
+  touchmode: () => ({
+    label: "Placing stones", values: [
+      { v: "confirm", label: "Tap twice" }, { v: "drag", label: "Slide and lift" }, { v: "tap", label: "Tap once" }],
+    get: () => touchMode, set: (v) => { touchMode = v as TouchMode; store.set("pocket.touchmode", touchMode); },
+  }),
+  touchsizes: () => ({
+    label: "Use it on", values: [
+      { v: "19", label: "19×19 only" }, { v: "13", label: "13×13 and 19×19" }, { v: "all", label: "All boards" }],
+    get: () => touchSizes, set: (v) => { touchSizes = v as TouchSizes; store.set("pocket.touchsizes", touchSizes); },
+  }),
   rumble: () => ({
     label: "Rumble", values: [{ v: 0, label: "Off" }, { v: 1, label: "Light" }, { v: 2, label: "Medium" }, { v: 3, label: "Strong" }],
     get: () => getRumble(), set: (v) => { setRumble(Number(v) as RumbleLevel); rumble("test"); },
@@ -631,6 +795,7 @@ function cycle(key: string, dir: 1 | -1) {
   renderHome();
   if (key === "size") { game = new Game({ size: prefs.size as 9 | 13 | 19 }); renderBoard(); }
   if (key === "keep") void applyKeep(dir);
+  if (key === "touchmode" && view === "settings") renderSettings();
 }
 
 async function applyKeep(dir: number) {
@@ -828,6 +993,14 @@ function renderSettings() {
   $("engine-status").textContent = st.message;
   void renderNetworks();
   // Controller
+  const aw = $("awake-toggle");
+  aw.textContent = "Keep the screen on during games";
+  aw.classList.toggle("on", keepAwake);
+  ($("touchsizes-row") as HTMLElement).hidden = touchMode === "tap";
+  $("touch-note").textContent = touchMode === "confirm"
+    ? "The first tap shows the stone; tap it again (or press Place) to play. Slide your finger to aim with the stone shown above it."
+    : touchMode === "drag" ? "Touch the board and slide: the stone follows just above your finger. Lift to play."
+    : "A tap plays straight away. You can still slide to aim, and lift to play.";
   const co = $("coords-toggle");
   co.textContent = "Show coordinates (A–T, 1–19)";
   co.classList.toggle("on", showCoords);
@@ -1667,6 +1840,7 @@ $("m-new").onclick = async () => {
 };
 $("m-settings").onclick = () => { closeMenu(); openSettings(); };
 $("swap-ab").onclick = () => { setSwapAB(!getSwapAB()); renderSettings(); };
+$("awake-toggle").onclick = () => { keepAwake = !keepAwake; store.set("pocket.awake", keepAwake); renderSettings(); updateWakeLock(); };
 $("coords-toggle").onclick = () => { showCoords = !showCoords; store.set("pocket.coords", showCoords); renderSettings(); renderBoard(); };
 $("sound-toggle").onclick = () => { setMuted(!isMuted()); renderSettings(); if (!isMuted()) playStone(); };
 $("snd-test").onclick = () => { unlockAudio(); playStone(); setTimeout(() => playStone(2), 700); };

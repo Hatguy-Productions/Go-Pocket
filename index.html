@@ -19,6 +19,7 @@
   <main class="app">
     <section class="board-wrap">
       <div id="board" class="board" aria-label="Go board"></div>
+      <div id="aim-label" class="aim-label" hidden></div>
     </section>
 
     <aside class="panel">
@@ -79,6 +80,7 @@
         </div>
 
         <div id="controls" class="row">
+          <button id="place" class="primary grow" data-nav hidden>Place</button>
           <button id="pass" class="grow" data-nav>Pass</button>
           <button id="undo" class="grow" data-nav>Undo</button>
           <button id="menu-btn" class="grow" data-nav>Menu</button>
@@ -251,6 +253,13 @@
           <div class="cycler" data-key="keep" tabindex="0" data-nav></div>
           <p id="hist-storage-settings" class="note"></p>
           <button id="hist-clear" data-nav>Delete all saved games</button>
+        </section>
+        <section class="set-section">
+          <span class="label">Touch screen</span>
+          <div class="cycler" data-key="touchmode" tabindex="0" data-nav></div>
+          <div id="touchsizes-row" class="cycler" data-key="touchsizes" tabindex="0" data-nav></div>
+          <p id="touch-note" class="note"></p>
+          <button id="awake-toggle" class="toggle" data-nav></button>
         </section>
         <section class="set-section">
           <span class="label">Controller</span>
